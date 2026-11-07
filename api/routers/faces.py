@@ -20,7 +20,7 @@ from api.database import get_async_db, get_db
 from api.db_helpers import (
     update_person_face_count, trigger_auto_retrain, get_visibility_clause,
     assert_faces_visible, assert_photo_visible, repair_stale_representative,
-    is_locked_error, retry_on_locked, select_in_chunks,
+    is_locked_error, retry_on_locked, select_in_chunks, set_photos_rejected,
 )
 from api.types import JUNK_NOT_JUNK
 from api.models.culling import (
@@ -541,25 +541,10 @@ def api_toggle_rejected(
                 ).fetchone()
                 current = row['is_rejected'] if row else 0
                 new_value = 0 if current else 1
-                if new_value == 1:
-                    conn.execute("""
-                        INSERT INTO user_preferences (user_id, photo_path, is_rejected, star_rating, is_favorite)
-                        VALUES (?, ?, 1, 0, 0)
-                        ON CONFLICT(user_id, photo_path) DO UPDATE SET is_rejected = 1, star_rating = 0, is_favorite = 0
-                    """, (user.user_id, body.photo_path))
-                else:
-                    conn.execute("""
-                        INSERT INTO user_preferences (user_id, photo_path, is_rejected)
-                        VALUES (?, ?, 0)
-                        ON CONFLICT(user_id, photo_path) DO UPDATE SET is_rejected = 0
-                    """, (user.user_id, body.photo_path))
             else:
                 row = conn.execute("SELECT is_rejected FROM photos WHERE path = ?", (body.photo_path,)).fetchone()
                 new_value = 0 if row['is_rejected'] else 1
-                if new_value == 1:
-                    conn.execute("UPDATE photos SET is_rejected = 1, star_rating = 0, is_favorite = 0 WHERE path = ?", (body.photo_path,))
-                else:
-                    conn.execute("UPDATE photos SET is_rejected = 0 WHERE path = ?", (body.photo_path,))
+            set_photos_rejected(conn, [body.photo_path], user.user_id, rejected=bool(new_value))
             conn.commit()
             _stats_cache.clear()
             _mint_rating_comparisons(user.user_id)
@@ -699,11 +684,13 @@ def _write_paths(conn, paths: list, user: CurrentUser, sql: BatchWriteSql) -> in
 
 
 @retry_on_locked()
-def _batch_update(body: BatchPhotoRequest, user: CurrentUser, sql: BatchWriteSql) -> dict:
+def _batch_update(body: BatchPhotoRequest, user: CurrentUser, sql: Optional[BatchWriteSql] = None,
+                  *, rejected: Optional[bool] = None) -> dict:
     """Execute a batch update on photos with transaction and cache invalidation.
 
-    Which statement of :class:`BatchWriteSql` runs is decided here; the two
-    branches are :func:`_write_filter_scope` and :func:`_write_paths`.
+    Delegate rejection changes to ``set_photos_rejected`` and use
+    ``BatchWriteSql`` for other operations. Both target modes retain their
+    filtering, permission, and exclusion checks.
 
     With ``photo_paths``, ``count`` is the number of photos actually written,
     not the number asked for: :func:`_writable_photo_paths` drops the paths that
@@ -720,7 +707,16 @@ def _batch_update(body: BatchPhotoRequest, user: CurrentUser, sql: BatchWriteSql
     with get_db() as conn:
         try:
             if body.filters is not None:
-                count = _write_filter_scope(conn, body, user, sql)
+                if rejected is not None:
+                    from_clause, where_str, params = _batch_scope_sql(conn, body, user)
+                    count = set_photos_rejected(
+                        conn, None, user.user_id, rejected=rejected,
+                        path_query=f'SELECT photos.path FROM {from_clause}{where_str}',
+                        query_params=params,
+                    )
+                else:
+                    assert sql is not None
+                    count = _write_filter_scope(conn, body, user, sql)
             else:
                 # `exclude` narrows WHICHEVER target is sent. On the filter
                 # branch `_batch_scope_sql` binds it into the query; here it is
@@ -734,7 +730,11 @@ def _batch_update(body: BatchPhotoRequest, user: CurrentUser, sql: BatchWriteSql
                 paths = _writable_photo_paths(conn, user, named)
                 if not paths:
                     return {'success': True, 'count': 0}
-                count = _write_paths(conn, paths, user, sql)
+                if rejected is not None:
+                    count = set_photos_rejected(conn, paths, user.user_id, rejected=rejected)
+                else:
+                    assert sql is not None
+                    count = _write_paths(conn, paths, user, sql)
             conn.commit()
             _stats_cache.clear()
             return {'success': True, 'count': count}
@@ -781,25 +781,7 @@ def api_batch_reject(
     user: CurrentUser = Depends(require_edition),
 ):
     """Mark multiple photos as rejected (clears favorite and rating)."""
-    return _batch_update(body, user, BatchWriteSql(
-        multi_user="""
-            INSERT INTO user_preferences (user_id, photo_path, is_rejected, star_rating, is_favorite)
-            VALUES (?, ?, 1, 0, 0)
-            ON CONFLICT(user_id, photo_path) DO UPDATE SET is_rejected = 1, star_rating = 0, is_favorite = 0
-        """,
-        multi_user_row=lambda path: (user.user_id, path),
-        single_user="UPDATE photos SET is_rejected = 1, star_rating = 0, is_favorite = 0 WHERE path IN ({placeholders})",
-        filter_multi_user="""
-            INSERT INTO user_preferences (user_id, photo_path, is_rejected, star_rating, is_favorite)
-            SELECT ?, photos.path, 1, 0, 0 FROM {scope}
-            ON CONFLICT(user_id, photo_path) DO UPDATE SET is_rejected = 1, star_rating = 0, is_favorite = 0
-        """,
-        filter_multi_user_prefix=(user.user_id,),
-        filter_single_user=(
-            "UPDATE photos SET is_rejected = 1, star_rating = 0, is_favorite = 0 "
-            "WHERE path IN (SELECT photos.path FROM {scope})"
-        ),
-    ))
+    return _batch_update(body, user, rejected=True)
 
 
 @router.post("/api/photos/batch_rating")

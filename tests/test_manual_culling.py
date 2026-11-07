@@ -133,7 +133,8 @@ def test_regrouping_restores_only_current_users_selected_rejections(db):
                        'VALUES (?, ?, 1)', [(user_id, p) for p in ('a', 'b')])
     db.execute("INSERT INTO user_preferences (user_id, photo_path, is_rejected) VALUES ('alice', 'c', 1)")
     db.commit()
-    with patch.object(manual, 'is_multi_user_enabled', return_value=True):
+    with patch('api.db_helpers.is_multi_user_enabled', return_value=True), \
+            patch('api.db_helpers.get_visibility_clause', return_value=('1=1', [])):
         create(user=SimpleNamespace(user_id='alice'))
     prefs = {(r[0], r[1]): r[2] for r in db.execute(
         'SELECT user_id, photo_path, is_rejected FROM user_preferences')}

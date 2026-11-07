@@ -28,7 +28,7 @@ _SCHEMA = """
         burst_group_id INTEGER, burst_reviewed INTEGER DEFAULT 0,
         similarity_reviewed INTEGER DEFAULT 0, eyes_open_score REAL,
         expression_score REAL, face_count INTEGER DEFAULT 0, category TEXT,
-        is_rejected INTEGER DEFAULT 0,
+        is_rejected INTEGER DEFAULT 0, star_rating INTEGER DEFAULT 4, is_favorite INTEGER DEFAULT 1,
         sequence_group_id INTEGER, sequence_kind TEXT, sequence_ev_offset REAL,
         shadow_clipped INTEGER, highlight_clipped INTEGER
     );

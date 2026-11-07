@@ -20,8 +20,8 @@ def culling_db(tmp_path):
         for i in range(8)
     ]
     conn.executemany(
-        "INSERT INTO photos (path, filename, category, burst_group_id, aggregate) "
-        "VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO photos (path, filename, category, group_id, group_type, aggregate) "
+        "VALUES (?, ?, ?, ?, 'burst', ?)",
         rows,
     )
     conn.commit()
@@ -153,8 +153,8 @@ class TestCullingEndpointRecordsPairs:
         conn = sqlite3.connect(db_path)
         paths = [f"/cullapi/p{i}.jpg" for i in range(3)]
         conn.executemany(
-            "INSERT OR REPLACE INTO photos (path, filename, category, burst_group_id) "
-            "VALUES (?, ?, 'street', 991)",
+            "INSERT OR REPLACE INTO photos (path, filename, category, group_id, group_type) "
+            "VALUES (?, ?, 'street', 991, 'burst')",
             [(p, p.rsplit("/", 1)[-1]) for p in paths],
         )
         conn.execute(

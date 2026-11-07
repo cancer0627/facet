@@ -1306,36 +1306,49 @@ def require_active_culling_photos(conn, paths, user_id):
         raise HTTPException(409, '照片已在其他操作中淘汰，请刷新分组；如需保留，请先明确恢复淘汰。')
 
 
-def set_photos_rejected(conn, paths, user_id):
-    """Mark photos as rejected, honoring multi-user per-user preferences and visibility.
+def set_photos_rejected(conn, paths, user_id, rejected=True, *, path_query=None, query_params=()):
+    """Set rejection state, clearing favorites and ratings only when rejecting.
 
-    Resolves the caller's visible subset of ``paths`` first, then records the
-    rejection per-user in ``user_preferences`` (multi-user mode) or in the global
-    ``photos`` table (single-user). This keeps bulk culling/scene rejects consistent
-    with the per-user read path (``get_preference_columns``) and the single-photo
-    toggle in ``api/routers/faces.py``. Returns the number of photos affected.
+    Only update existing photos visible to the caller; use per-user preferences
+    in multi-user mode. Pass either ``paths`` or a server-built ``path_query``.
+    The query form selects filtered batch targets in the database without
+    loading all paths. Explicit path lists are deduplicated and chunked.
+    Return the number of matching photos without committing; the caller owns
+    the transaction and must commit or roll back.
     """
-    if not paths:
-        return 0
+    if path_query is not None and paths is not None:
+        raise ValueError('Pass paths or path_query, not both')
     vis_sql, vis_params = get_visibility_clause(user_id)
-    placeholders = ','.join('?' * len(paths))
-    visible = [r[0] for r in conn.execute(
-        f"SELECT path FROM photos WHERE path IN ({placeholders}) AND {vis_sql}",
-        list(paths) + vis_params,
-    ).fetchall()]
-    if not visible:
-        return 0
-    if user_id and is_multi_user_enabled():
-        conn.executemany(
-            "INSERT INTO user_preferences (user_id, photo_path, is_rejected) "
-            "VALUES (?, ?, 1) "
-            "ON CONFLICT(user_id, photo_path) DO UPDATE SET is_rejected = 1",
-            [(user_id, p) for p in visible],
-        )
-    else:
-        ph = ','.join('?' * len(visible))
-        conn.execute(f"UPDATE photos SET is_rejected = 1 WHERE path IN ({ph})", visible)
-    return len(visible)
+    value = int(bool(rejected))
+    assignments = 'is_rejected = ?'
+    if rejected:
+        assignments += ', star_rating = 0, is_favorite = 0'
+
+    def write(query, params):
+        visible = f'SELECT photos.path FROM photos WHERE path IN ({query}) AND ({vis_sql})'
+        if user_id and is_multi_user_enabled():
+            cursor = conn.execute(
+                'INSERT INTO user_preferences (user_id, photo_path, is_rejected, star_rating, is_favorite) '
+                f'SELECT ?, target.path, ?, 0, 0 FROM ({visible}) AS target WHERE 1 '
+                f'ON CONFLICT(user_id, photo_path) DO UPDATE SET {assignments}',
+                [user_id, value, *params, *vis_params, value],
+            )
+        else:
+            cursor = conn.execute(
+                f'UPDATE photos SET {assignments} WHERE path IN ({visible})',
+                [value, *params, *vis_params],
+            )
+        return cursor.rowcount
+
+    if path_query is not None:
+        return write(path_query, query_params)
+    paths = list(dict.fromkeys(paths or ()))
+    count = 0
+    for start in range(0, len(paths), 900):
+        piece = paths[start:start + 900]
+        placeholders = ','.join('?' * len(piece))
+        count += write(f'SELECT path FROM photos WHERE path IN ({placeholders})', piece)
+    return count
 
 
 # How far outside the frame a face box may legitimately reach. InsightFace does

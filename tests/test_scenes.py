@@ -22,7 +22,8 @@ _SCHEMA = """
     CREATE TABLE photos (
         path TEXT PRIMARY KEY, filename TEXT, aggregate REAL, date_taken TEXT,
         is_burst_lead INTEGER, is_sequence_lead INTEGER DEFAULT 0, burst_group_id INTEGER,
-        is_rejected INTEGER, category TEXT, sequence_kind TEXT
+        is_rejected INTEGER, category TEXT, sequence_kind TEXT,
+        star_rating INTEGER DEFAULT 4, is_favorite INTEGER DEFAULT 1
     );
     CREATE TABLE album_photos (
         id INTEGER PRIMARY KEY, album_id INTEGER, photo_path TEXT
@@ -334,6 +335,7 @@ def test_confirm_scene_rejects_and_records_pairs(client):
     conn = _db()
     with (
         mock.patch("api.routers.scenes.get_db", lambda: _cm(conn)),
+        mock.patch("api.routers.burst_culling.get_db", lambda: _cm(conn)),
         mock.patch("api.routers.scenes.get_visibility_clause", return_value=("1=1", [])),
         mock.patch("api.db_helpers.trigger_auto_retrain", lambda *a, **k: None),
     ):

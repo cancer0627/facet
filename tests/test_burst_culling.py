@@ -533,7 +533,8 @@ class TestConfirmBracketGroup:
     _SCHEMA = """
         CREATE TABLE photos (
             path TEXT PRIMARY KEY, filename TEXT, sequence_group_id INTEGER,
-            sequence_kind TEXT, sequence_ev_offset REAL, is_rejected INTEGER DEFAULT 0
+            sequence_kind TEXT, sequence_ev_offset REAL, is_rejected INTEGER DEFAULT 0,
+            star_rating INTEGER DEFAULT 4, is_favorite INTEGER DEFAULT 1
         );
         CREATE TABLE comparisons (
             id INTEGER PRIMARY KEY, photo_a_path TEXT, photo_b_path TEXT, winner TEXT,

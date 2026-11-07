@@ -8,7 +8,7 @@ from api.database import get_db
 from api.db_helpers import (
     get_visibility_clause, select_in_chunks, set_photos_rejected,
     record_culling_decision, trigger_auto_retrain,
-    require_active_culling_photos, is_multi_user_enabled,
+    require_active_culling_photos,
 )
 
 router = APIRouter(tags=['manual_culling'])
@@ -21,15 +21,7 @@ class ManualGroupBody(BaseModel):
 
 def _restore_selected_rejections(conn, paths, user_id):
     """仅在用户主动建组时，恢复本次明确选择的淘汰照片。"""
-    if user_id and is_multi_user_enabled():
-        conn.executemany(
-            'UPDATE user_preferences SET is_rejected = 0 '
-            'WHERE user_id = ? AND photo_path = ? AND is_rejected = 1',
-            [(user_id, p) for p in paths])
-    else:
-        conn.executemany(
-            'UPDATE photos SET is_rejected = 0 WHERE path = ? AND is_rejected = 1',
-            [(p,) for p in paths])
+    set_photos_rejected(conn, paths, user_id, rejected=False)
 
 
 def _members(conn, group_id, user_id):
