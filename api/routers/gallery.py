@@ -475,6 +475,7 @@ SCORE_RANGE_COLUMNS = [
     ("deqa_score", "min_deqa", "max_deqa", True),
     ("subject_sharpness", "min_subject_sharpness", "max_subject_sharpness", True),
     ("elephant_sharpness", "min_elephant_sharpness", "max_elephant_sharpness", True),
+    ("panda_sharpness", "min_panda_sharpness", "max_panda_sharpness", True),
     ("bird_sharpness", "min_bird_sharpness", "max_bird_sharpness", True),
     ("subject_prominence", "min_subject_prominence", "max_subject_prominence", True),
     ("subject_placement", "min_subject_placement", "max_subject_placement", True),
@@ -495,6 +496,9 @@ def _apply_score_range_filters(where_clauses, sql_params, params):
         if column == 'elephant_sharpness':
             from api.db_helpers import current_elephant_score_sql
             column = current_elephant_score_sql()
+        if column == 'panda_sharpness':
+            from api.db_helpers import current_panda_score_sql
+            column = current_panda_score_sql()
         if column == 'bird_sharpness':
             from api.db_helpers import current_bird_score_sql
             column = current_bird_score_sql()
@@ -572,6 +576,15 @@ def _build_gallery_where(params, conn=None, user_id=None):
     elif params.get('elephant_status'):
         where_clauses.append('photos.elephant_status = ?')
         sql_params.append(params['elephant_status'])
+    if params.get('panda_job'):
+        where_clauses.append("photos.path IN (SELECT value FROM json_each("
+                             "(SELECT paths_json FROM panda_detection_jobs WHERE id=? AND COALESCE(user_id,'')=?)))")
+        sql_params.extend([params['panda_job'], user_id or ''])
+    if params.get('panda_status') == 'unprocessed':
+        where_clauses.append('photos.panda_status IS NULL')
+    elif params.get('panda_status'):
+        where_clauses.append('photos.panda_status = ?')
+        sql_params.append(params['panda_status'])
     _apply_visibility_and_hide_filters(where_clauses, sql_params, params, user_id)
     _apply_text_filters(where_clauses, sql_params, params, conn)
     _apply_preference_filters(where_clauses, sql_params, params, user_id)
@@ -882,6 +895,10 @@ def _resolve_order_by(params: dict) -> str:
     if sort_col == 'elephant_sharpness':
         from api.db_helpers import current_elephant_score_sql
         expression = current_elephant_score_sql()
+        return f'({expression} IS NULL) ASC, {expression} {sort_dir}, path ASC'
+    if sort_col == 'panda_sharpness':
+        from api.db_helpers import current_panda_score_sql
+        expression = current_panda_score_sql()
         return f'({expression} IS NULL) ASC, {expression} {sort_dir}, path ASC'
     if sort_col == 'bird_sharpness':
         from api.db_helpers import current_bird_score_sql

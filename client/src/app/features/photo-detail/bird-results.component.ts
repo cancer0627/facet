@@ -21,6 +21,7 @@ interface BirdResult {
   focus_score_index?: number | null;
   error: string | null;
   elephants?: BirdResult['birds'];
+  pandas?: BirdResult['birds'];
   birds: { sharpness: number | null; confidence: number; width: number; height: number;
     reason?: string | null; area_percent?: number; exclusion_reason?: string | null; focus_verified?: boolean;
     assessment?: 'pass' | 'fail' | 'review'; assessment_reason?: string; focus_score?: number | null }[];
@@ -106,8 +107,8 @@ interface BirdResult {
 })
 export class BirdResultsComponent {
   readonly path = input.required<string>();
-  readonly species = input<'bird' | 'elephant'>('bird');
-  protected readonly labels = computed(() => this.species() === 'elephant' ? 'elephants' : 'birds');
+  readonly species = input<'bird' | 'elephant' | 'panda'>('bird');
+  protected readonly labels = computed(() => this.species() === 'panda' ? 'pandas' : this.species() === 'elephant' ? 'elephants' : 'birds');
   private readonly api = inject(ApiService);
   protected readonly result = signal<BirdResult | null>(null);
   protected readonly showPreview = signal(false);
@@ -122,7 +123,7 @@ export class BirdResultsComponent {
       this.selectedBird.set(null);
       const subscription = this.api.get<BirdResult>(endpoint + '/photo', { path }).subscribe({
         next: result => {
-          result = { ...result, birds: result.elephants ?? result.birds ?? [] };
+          result = { ...result, birds: result.pandas ?? result.elephants ?? result.birds ?? [] };
           this.result.set(result);
           this.selectedBird.set(result.focus_score_index ?? result.assessment_index ?? result.best_index ?? (result.birds.length ? 0 : null));
         },

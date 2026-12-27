@@ -63,9 +63,9 @@ describe('ScoreClassPipe', () => {
 describe('SortScorePipe', () => {
   const pipe = new SortScorePipe();
 
-  it('does not substitute aggregate for an unknown bird sharpness', () => {
-    const photo = { aggregate: 9, bird_sharpness: null } as Photo;
-    expect(pipe.transform(photo, 'bird_sharpness')).toBeNull();
+  it.each(['bird_sharpness', 'elephant_sharpness', 'panda_sharpness'])('does not substitute aggregate for unknown %s', (sort) => {
+    const photo = makePhoto({ aggregate: 9, bird_sharpness: null, elephant_sharpness: null, panda_sharpness: null });
+    expect(pipe.transform(photo, sort)).toBeNull();
   });
 
   // Minimal Photo stub — only the fields exercised by the tests matter.

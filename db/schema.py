@@ -78,6 +78,15 @@ PHOTOS_COLUMNS = [
     ('elephant_version', 'TEXT'),
     ('elephant_detected_at', 'REAL'),
     ('elephant_error', 'TEXT'),
+    ('panda_sharpness', 'REAL'),
+    ('panda_count', 'INTEGER'),
+    ('panda_status', 'TEXT'),
+    ('panda_bbox', 'TEXT'),
+    ('panda_detection_json', 'TEXT'),
+    ('panda_source_signature', 'TEXT'),
+    ('panda_version', 'TEXT'),
+    ('panda_detected_at', 'REAL'),
+    ('panda_error', 'TEXT'),
 
     # Flags
     ('is_blink', 'INTEGER CHECK (is_blink IS NULL OR is_blink IN (0, 1))'),
@@ -845,6 +854,7 @@ BIRD_JOBS_COLUMNS = [
 _MIGRATED_TABLES = [
     ('bird_detection_jobs', BIRD_JOBS_COLUMNS),
     ('elephant_detection_jobs', BIRD_JOBS_COLUMNS),
+    ('panda_detection_jobs', BIRD_JOBS_COLUMNS),
     ('photos', PHOTOS_COLUMNS),
     ('faces', FACES_COLUMNS),
     ('persons', PERSONS_COLUMNS),
@@ -993,6 +1003,7 @@ def init_database(db_path='photo_scores_pro.db'):
         conn.execute(_build_create_table_sql('photos', PHOTOS_COLUMNS))
         conn.execute(_build_create_table_sql('bird_detection_jobs', BIRD_JOBS_COLUMNS))
         conn.execute(_build_create_table_sql('elephant_detection_jobs', BIRD_JOBS_COLUMNS))
+        conn.execute(_build_create_table_sql('panda_detection_jobs', BIRD_JOBS_COLUMNS))
 
         # Create faces table with unique constraint
         conn.execute(_build_create_table_sql(

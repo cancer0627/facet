@@ -87,11 +87,11 @@ const JOB_STORAGE_KEY = 'facet_bird_detection_job';
 })
 export class BirdDetectionDialogComponent {
   private readonly api = inject(ApiService);
-  protected readonly labels: 'birds' | 'elephants';
+  protected readonly labels: 'birds' | 'elephants' | 'pandas';
   private readonly endpoint: string;
   private readonly storageKey: string;
   private readonly ref = inject(MatDialogRef<BirdDetectionDialogComponent>);
-  protected readonly data = inject<{ paths: string[]; species?: 'bird' | 'elephant' }>(MAT_DIALOG_DATA);
+  protected readonly data = inject<{ paths: string[]; species?: 'bird' | 'elephant' | 'panda' }>(MAT_DIALOG_DATA);
   protected readonly tiled = signal(true);
   protected readonly recompute = signal(false);
   protected readonly minAreaPercent = signal(1);
@@ -108,9 +108,9 @@ export class BirdDetectionDialogComponent {
   private disposed = false;
 
   constructor() {
-    this.labels = this.data.species === 'elephant' ? 'elephants' : 'birds';
+    this.labels = this.data.species === 'panda' ? 'pandas' : this.data.species === 'elephant' ? 'elephants' : 'birds';
     this.endpoint = '/' + this.labels;
-    this.storageKey = this.labels === 'birds' ? JOB_STORAGE_KEY : 'facet_elephant_detection_job';
+    this.storageKey = this.labels === 'birds' ? JOB_STORAGE_KEY : `facet_${this.data.species}_detection_job`;
     inject(DestroyRef).onDestroy(() => {
       this.disposed = true;
       clearTimeout(this.timer);

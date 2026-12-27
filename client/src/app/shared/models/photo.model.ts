@@ -53,6 +53,14 @@ export interface Photo {
   elephant_assessment?: 'pass' | 'fail' | 'review' | null;
   elephant_assessment_reason?: string | null;
   elephant_focus_score?: number | null;
+  panda_sharpness?: number | null;
+  panda_count?: number | null;
+  panda_status?: string | null;
+  panda_version?: string | null;
+  panda_score_outdated?: number | null;
+  panda_assessment?: 'pass' | 'fail' | 'review' | null;
+  panda_assessment_reason?: string | null;
+  panda_focus_score?: number | null;
   subject_prominence?: number | null;
   subject_placement?: number | null;
   bg_separation?: number | null;

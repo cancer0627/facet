@@ -118,6 +118,14 @@ class Photo(BaseModel):
     elephant_assessment: Optional[str] = None
     elephant_assessment_reason: Optional[str] = None
     elephant_focus_score: Optional[float] = None
+    panda_sharpness: Optional[float] = None
+    panda_count: CoercedInt = None
+    panda_status: Optional[str] = None
+    panda_version: Optional[str] = None
+    panda_score_outdated: CoercedInt = None
+    panda_assessment: Optional[str] = None
+    panda_assessment_reason: Optional[str] = None
+    panda_focus_score: Optional[float] = None
     star_rating: CoercedInt = None
     is_favorite: CoercedInt = None
     is_rejected: CoercedInt = None
@@ -367,6 +375,10 @@ class GalleryParams(BaseModel):
     elephant_status: str = ''
     min_elephant_sharpness: str = ''
     max_elephant_sharpness: str = ''
+    panda_job: str = ''
+    panda_status: str = ''
+    min_panda_sharpness: str = ''
+    max_panda_sharpness: str = ''
     bird_job: str = ''
     bird_status: str = ''
     # Set scope (photo-detail "open this set in the gallery"). Ephemeral: never

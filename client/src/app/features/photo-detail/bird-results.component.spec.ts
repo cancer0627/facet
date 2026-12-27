@@ -16,7 +16,7 @@ describe('BirdResultsComponent', () => {
     ],
   };
 
-  async function build(overrides = {}, species: 'bird' | 'elephant' = 'bird') {
+  async function build(overrides = {}, species: 'bird' | 'elephant' | 'panda' = 'bird') {
     TestBed.configureTestingModule({
       imports: [BirdResultsComponent],
       providers: [
@@ -43,6 +43,18 @@ describe('BirdResultsComponent', () => {
     element.querySelector('button')!.click();
     fixture.detectChanges();
     expect(element.querySelectorAll('img')[1].getAttribute('src')).toContain('/api/elephants/preview?');
+  });
+
+  it('loads and previews panda evidence independently', async () => {
+    const fixture = await build({ pandas: result.birds }, 'panda');
+    const api = TestBed.inject(ApiService);
+    expect(api.get).toHaveBeenCalledWith('/pandas/photo', { path: '/a & b.jpg' });
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.textContent).toContain('pandas.title');
+    expect(element.textContent).not.toContain('birds.title');
+    element.querySelector('button')!.click();
+    fixture.detectChanges();
+    expect(element.querySelectorAll('img')[1].getAttribute('src')).toContain('/api/pandas/preview?');
   });
 
   it('opens bird zero and lets the user inspect an unscored bird with its reason', async () => {

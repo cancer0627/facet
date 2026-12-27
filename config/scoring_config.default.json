@@ -1092,9 +1092,9 @@
       },
       "weights": {
         "aesthetic_percent": 45,
-        "composition_percent": 41,
+        "composition_percent": 22,
         "exposure_percent": 2,
-        "tech_sharpness_percent": 3,
+        "tech_sharpness_percent": 22,
         "face_quality_percent": 0,
         "eye_sharpness_percent": 0,
         "color_percent": 0,
@@ -3576,6 +3576,10 @@
         {
           "column": "elephant_sharpness",
           "label": "Elephant Head and Eye Sharpness"
+        },
+        {
+          "column": "panda_sharpness",
+          "label": "Panda Head Sharpness"
         },
         {
           "column": "bird_sharpness",

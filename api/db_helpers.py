@@ -422,6 +422,7 @@ PHOTO_OPTIONAL_COLS = [
     'subject_sharpness', 'subject_prominence', 'subject_placement', 'bg_separation',
     'bird_sharpness', 'bird_count', 'bird_status', 'bird_version',
     'elephant_sharpness', 'elephant_count', 'elephant_status', 'elephant_version',
+    'panda_sharpness', 'panda_count', 'panda_status', 'panda_version',
     'star_rating', 'is_favorite', 'is_rejected',
     'duplicate_group_id', 'is_duplicate_lead',
     'group_id', 'group_type', 'group_source', 'burst_group_id',
@@ -820,6 +821,34 @@ def sanitize_float_values(data):
             item['elephant_assessment_reason'] = assessment['assessment_reason']
             item['elephant_focus_score'] = assessment['focus_score']
             item['elephant_sharpness'] = assessment['focus_score']
+        if '_panda_detection' in item:
+            raw = item.pop('_panda_detection')
+            signature = item.pop('_panda_source_signature', None)
+            from models.panda_focus import assess_result
+            from models.panda_detector import RESULT_VERSION_PREFIX
+
+            try:
+                evidence = json.loads(raw or '{}')
+                if not isinstance(evidence, dict):
+                    evidence = {}
+            except (TypeError, ValueError):
+                evidence = {}
+            evidence['status'] = item.get('panda_status')
+            evidence['outdated'] = bool(item.get('panda_score_outdated'))
+            current = bool((item.get('panda_version') or '').startswith(RESULT_VERSION_PREFIX)
+                           and signature and item.get('path'))
+            if current:
+                from api.path_validation import resolve_photo_disk_path
+                from processing.panda_detection import source_signature
+                try:
+                    evidence['stale'] = source_signature(resolve_photo_disk_path(item['path'])) != signature
+                except (OSError, HTTPException):
+                    evidence['stale'] = True
+            assessment = assess_result(evidence, current=current)
+            item['panda_assessment'] = assessment['assessment']
+            item['panda_assessment_reason'] = assessment['assessment_reason']
+            item['panda_focus_score'] = assessment['focus_score']
+            item['panda_sharpness'] = assessment['focus_score']
         for key, value in item.items():
             if isinstance(value, float) and (math.isinf(value) or math.isnan(value)):
                 item[key] = None
@@ -842,6 +871,15 @@ def current_elephant_score_sql():
     prefix = RESULT_VERSION_PREFIX
     return (f"(CASE WHEN substr(photos.elephant_version,1,{len(prefix)})='{prefix}' "
             "THEN photos.elephant_sharpness END)")
+
+
+def current_panda_score_sql():
+    """旧版数值留在数据库中供追溯，但不与当前标尺混排。"""
+    from models.panda_detector import RESULT_VERSION_PREFIX
+
+    prefix = RESULT_VERSION_PREFIX
+    return (f"(CASE WHEN substr(photos.panda_version,1,{len(prefix)})='{prefix}' "
+            "THEN photos.panda_sharpness END)")
 
 
 def build_photo_select_columns(conn, user_id=None):
@@ -868,6 +906,8 @@ def build_photo_select_columns(conn, user_id=None):
                 select_cols.append(f"{pref_cols[c]} as {c}")
             elif c == 'elephant_sharpness' and 'elephant_version' in existing_cols:
                 select_cols.append(f'{current_elephant_score_sql()} AS elephant_sharpness')
+            elif c == 'panda_sharpness' and 'panda_version' in existing_cols:
+                select_cols.append(f'{current_panda_score_sql()} AS panda_sharpness')
             elif c == 'bird_sharpness' and 'bird_version' in existing_cols:
                 select_cols.append(f'{current_bird_score_sql()} AS bird_sharpness')
             else:
@@ -892,6 +932,16 @@ def build_photo_select_columns(conn, user_id=None):
     if {'elephant_detection_json', 'elephant_source_signature'} <= existing_cols:
         select_cols.extend(['elephant_detection_json AS _elephant_detection',
                             'elephant_source_signature AS _elephant_source_signature'])
+    if 'panda_version' in existing_cols:
+        from models.panda_detector import RESULT_VERSION_PREFIX
+        prefix = RESULT_VERSION_PREFIX
+        select_cols.append(
+            f"CASE WHEN panda_version IS NOT NULL AND substr(panda_version,1,{len(prefix)})!='{prefix}' "
+            'THEN 1 ELSE 0 END AS panda_score_outdated'
+        )
+    if {'panda_detection_json', 'panda_source_signature'} <= existing_cols:
+        select_cols.extend(['panda_detection_json AS _panda_detection',
+                            'panda_source_signature AS _panda_source_signature'])
     select_cols.append(SEQUENCE_OVERRIDE_SELECT)
     select_cols.append(SEQUENCE_OVERRIDE_PENDING_SELECT)
     return select_cols

@@ -2304,6 +2304,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pandas/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Panda Job */
+        post: operations["start_panda_job_api_pandas_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pandas/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Panda Job Status */
+        get: operations["panda_job_status_api_pandas_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pandas/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Panda Job */
+        post: operations["cancel_panda_job_api_pandas_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pandas/photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Panda Photo */
+        get: operations["panda_photo_api_pandas_photo_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pandas/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Panda Preview */
+        get: operations["panda_preview_api_pandas_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/person/{person_id}/avatar": {
         parameters: {
             query?: never;
@@ -6347,6 +6432,114 @@ export interface components {
             /** Path */
             path: string;
         };
+        /** PandaCancelBody */
+        PandaCancelBody: {
+            /** Confirm */
+            confirm: boolean;
+        };
+        /** PandaJob */
+        PandaJob: {
+            /** Cancel Requested */
+            cancel_requested: number;
+            /** Completed */
+            completed: number;
+            /** Error */
+            error?: string | null;
+            /** Failed */
+            failed: number;
+            /** Id */
+            id: string;
+            /** Phase */
+            phase: string;
+            /** Skipped */
+            skipped: number;
+            /** Status */
+            status: string;
+            /** Succeeded */
+            succeeded: number;
+            /** Total */
+            total: number;
+        };
+        /** PandaPhotoResult */
+        PandaPhotoResult: {
+            /** Assessment */
+            assessment?: string | null;
+            /** Assessment Counts */
+            assessment_counts?: {
+                [key: string]: number;
+            } | null;
+            /** Assessment Index */
+            assessment_index?: number | null;
+            /** Assessment Reason */
+            assessment_reason?: string | null;
+            /** Assessment Version */
+            assessment_version?: string | null;
+            /** Bbox */
+            bbox?: number[] | null;
+            /** Best Index */
+            best_index?: number | null;
+            /** Count */
+            count?: number | null;
+            /** Eligible Count */
+            eligible_count?: number | null;
+            /** Error */
+            error?: string | null;
+            /** Excluded Small Count */
+            excluded_small_count?: number | null;
+            /** Focus Score */
+            focus_score?: number | null;
+            /** Focus Score Index */
+            focus_score_index?: number | null;
+            /** Focus Unverified Count */
+            focus_unverified_count?: number | null;
+            /** Height */
+            height?: number | null;
+            /** Min Area Percent */
+            min_area_percent?: number | null;
+            /**
+             * Outdated
+             * @default false
+             */
+            outdated?: boolean;
+            /**
+             * Pandas
+             * @default []
+             */
+            pandas?: {
+                [key: string]: unknown;
+            }[];
+            /** Score */
+            score?: number | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale?: boolean;
+            /** Status */
+            status?: string | null;
+            /** Width */
+            width?: number | null;
+        };
+        /** PandaStartBody */
+        PandaStartBody: {
+            /**
+             * Min Area Percent
+             * @default 1
+             */
+            min_area_percent?: number;
+            /** Paths */
+            paths: string[];
+            /**
+             * Recompute
+             * @default false
+             */
+            recompute?: boolean;
+            /**
+             * Tiled
+             * @default true
+             */
+            tiled?: boolean;
+        };
         /** PanoramaDetectionBody */
         PanoramaDetectionBody: {
             /** Back Tolerance */
@@ -6698,6 +6891,22 @@ export interface components {
             narrative_moment_confidence?: number | null;
             /** Noise Sigma */
             noise_sigma?: number | null;
+            /** Panda Assessment */
+            panda_assessment?: string | null;
+            /** Panda Assessment Reason */
+            panda_assessment_reason?: string | null;
+            /** Panda Count */
+            panda_count?: number | null;
+            /** Panda Focus Score */
+            panda_focus_score?: number | null;
+            /** Panda Score Outdated */
+            panda_score_outdated?: number | null;
+            /** Panda Sharpness */
+            panda_sharpness?: number | null;
+            /** Panda Status */
+            panda_status?: string | null;
+            /** Panda Version */
+            panda_version?: string | null;
             /** Path */
             path: string;
             /**
@@ -11395,6 +11604,168 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MergeSuggestionsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_panda_job_api_pandas_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PandaStartBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PandaJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    panda_job_status_api_pandas_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PandaJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_panda_job_api_pandas_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PandaCancelBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PandaJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    panda_photo_api_pandas_photo_get: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PandaPhotoResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    panda_preview_api_pandas_preview_get: {
+        parameters: {
+            query: {
+                path: string;
+                index?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

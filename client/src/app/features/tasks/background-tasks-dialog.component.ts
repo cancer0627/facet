@@ -122,7 +122,7 @@ export class BackgroundTasksDialogComponent {
 
   protected phaseLabel(task: BackgroundTask): string {
     if (!task.phase) return '';
-    const key = (task.kind === 'elephants' ? 'elephants.phase.' : task.kind === 'birds' ? 'birds.phase.' : 'scan.phase.') + task.phase;
+    const key = (task.kind === 'pandas' ? 'pandas.phase.' : task.kind === 'elephants' ? 'elephants.phase.' : task.kind === 'birds' ? 'birds.phase.' : 'scan.phase.') + task.phase;
     const label = this.i18n.t(key);
     return label === key ? '' : label;
   }

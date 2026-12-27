@@ -68,11 +68,11 @@ def _library_tasks(bird_pids=(), user=None):
             current=progress.get('current'), total=progress.get('total'),
             can_terminate=running and not state.get('termination_requested', False) and _can_control_library(state, user),
         ))
-    bird_holder = holder and holder.get('kind') in ('bird detection', 'elephant detection') and holder.get('pid') in bird_pids
+    bird_holder = holder and holder.get('kind') in ('bird detection', 'elephant detection', 'panda detection') and holder.get('pid') in bird_pids
     if holder and not bird_holder and not (state['running'] and local_pid == holder.get('pid')):
         tasks.append(BackgroundTask(
             id=f"library:{holder.get('pid')}:{holder.get('started_at')}",
-            kind={'bird detection': 'birds', 'elephant detection': 'elephants'}.get(holder.get('kind'), holder.get('kind') or 'maintenance'),
+            kind={'bird detection': 'birds', 'elephant detection': 'elephants', 'panda detection': 'pandas'}.get(holder.get('kind'), holder.get('kind') or 'maintenance'),
             status='running',
             started_at=holder.get('started_at'),
         ))
@@ -108,7 +108,7 @@ def background_tasks(user: CurrentUser = Depends(require_edition)):
         owner = "COALESCE(user_id, '') = ?"
         params = (user.user_id or '',)
         rows = []
-        for kind, table in (('birds', 'bird_detection_jobs'), ('elephants', 'elephant_detection_jobs')):
+        for kind, table in (('birds', 'bird_detection_jobs'), ('elephants', 'elephant_detection_jobs'), ('pandas', 'panda_detection_jobs')):
             active_rows = conn.execute(
                 f'SELECT {columns} FROM {table} WHERE {owner} '
                 "AND status NOT IN ('completed','cancelled','failed')", params,
@@ -123,7 +123,10 @@ def background_tasks(user: CurrentUser = Depends(require_edition)):
         job = dict(row)
         if job['status'] not in TERMINAL:
             # 复用单任务查询的存活检查，避免服务重启后把已退出进程永远显示为运行中。
-            if job['_kind'] == 'elephants':
+            if job['_kind'] == 'pandas':
+                from api.routers.pandas import _owned_job as owned_panda_job
+                job.update(owned_panda_job(job['id'], user))
+            elif job['_kind'] == 'elephants':
                 from api.routers.elephants import _owned_job as owned_elephant_job
                 job.update(owned_elephant_job(job['id'], user))
             else:
@@ -169,7 +172,12 @@ def terminate_task(task_id: str, body: TaskTerminateBody, user: CurrentUser = De
 
         from processing.elephant_detection import get_job as get_elephant_job
 
-        if get_elephant_job(DEFAULT_DB_PATH, task_id):
+        from processing.panda_detection import get_job as get_panda_job
+
+        if get_panda_job(DEFAULT_DB_PATH, task_id):
+            from api.routers.pandas import PandaCancelBody, cancel_panda_job
+            cancel_panda_job(task_id, PandaCancelBody(confirm=True), user)
+        elif get_elephant_job(DEFAULT_DB_PATH, task_id):
             from api.routers.elephants import ElephantCancelBody, cancel_elephant_job
             cancel_elephant_job(task_id, ElephantCancelBody(confirm=True), user)
         else:
