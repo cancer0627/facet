@@ -40,6 +40,7 @@ services:
       - facet-pretrained:/app/pretrained_models
     environment:
       - FACET_LOG_LEVEL=INFO
+      - PORT=5000
       - DB_PATH=${DB_PATH:-/app/data/photo_scores_pro.db}
       - FACET_CONFIG=/config/scoring_config.json
       # Pick the VRAM profile without editing any JSON (auto|legacy|8gb|16gb|24gb).
