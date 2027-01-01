@@ -21,7 +21,8 @@ def db(tmp_path):
     conn.row_factory = sqlite3.Row
     for p in ['a', 'b', 'c', 'd']:
         conn.execute('INSERT INTO photos (path, filename, burst_reviewed, similarity_reviewed, '
-                     'is_rejected, star_rating, is_favorite) VALUES (?, ?, 1, 1, 0, 4, 1)', [p, p])
+                     'is_rejected, star_rating, is_favorite, image_width, image_height) '
+                     'VALUES (?, ?, 1, 1, 0, 4, 1, 6000, 4000)', [p, p])
     conn.execute("UPDATE photos SET is_rejected = 1 WHERE path='d'")
     conn.commit()
 

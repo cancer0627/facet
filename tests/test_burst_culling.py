@@ -174,6 +174,12 @@ class TestComputeCullReason:
         photo = self._best(path='/x.jpg', tech_sharpness=7.0)
         assert _compute_cull_reason(photo, best)['key'] == 'soft'
 
+    def test_soft_uses_animal_group_detail(self):
+        best = self._best(scoring_category='wildlife', tech_sharpness=2, subject_sharpness=8)
+        photo = self._best(path='/x.jpg', category='macro', scoring_category='wildlife',
+                           tech_sharpness=9, subject_sharpness=3)
+        assert _compute_cull_reason(photo, best)['key'] == 'soft'
+
     def test_expression_when_poorer_expression(self):
         # Face photo, equally sharp but a weaker expression than the best frame.
         best = self._best(face_count=1, eyes_open_score=9.0, expression_score=5.0)

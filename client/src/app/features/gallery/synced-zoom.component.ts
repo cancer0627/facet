@@ -1,13 +1,19 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
 import { LoupeDirective } from '../../shared/directives/loupe.directive';
 
 export interface ZoomState {
   scale: number;
   tx: number;
   ty: number;
+  /** Show at 1:1 while dimensions load or when the original fits inside the pane. */
+  nativeSize?: boolean;
 }
 
 export const FIT_ZOOM: ZoomState = { scale: 1, tx: 0, ty: 0 };
+
+export function isZoomed(zoom: ZoomState): boolean {
+  return zoom.scale > FIT_ZOOM.scale || !!zoom.nativeSize;
+}
 
 /** Largest side-by-side grid the panes stay readable in. Lives here rather than
  *  in the compare dialog so a caller can enforce the bound without eagerly
@@ -76,9 +82,6 @@ export class SyncedZoomComponent {
   readonly loupeZoom = input(3);
 
   static readonly MIN_SCALE = 1;
-  static readonly MAX_SCALE = 8;
-  /** The scale a double-click (or the darkroom's Z key) lands on. */
-  static readonly TOGGLE_SCALE = 2;
 
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly frame = viewChild<ElementRef<HTMLImageElement>>('frame');
@@ -94,7 +97,40 @@ export class SyncedZoomComponent {
   private readonly paneSize = signal<{ w: number; h: number }>({ w: 0, h: 0 });
   private readonly naturalSize = signal<{ w: number; h: number }>({ w: 0, h: 0 });
 
+  // A thumbnail's dimensions say nothing about the original. Keep the last
+  // full-size measurement across zoom resets, keyed by the actual image URL.
+  private readonly original = signal<{ src: string; w: number; h: number } | null>(null);
+  readonly nativeScale = computed(() => {
+    const image = this.original();
+    const box = this.paneSize();
+    if (!image || image.src !== (this.fullResSrc() || this.src()) || !box.w || !box.h) return null;
+    return Math.max(image.w / box.w, image.h / box.h);
+  });
+
+  // A larger neighbour can keep zooming after this frame reaches 1:1.
+  readonly groupLimit = input<number | null | undefined>(undefined);
+  private readonly limit = computed(() => {
+    const group = this.groupLimit();
+    return Math.max(1, (group === undefined ? this.nativeScale() : group) ?? Infinity);
+  });
+  private readonly renderedScale = computed(() => {
+    const z = this.zoom();
+    const native = this.nativeScale();
+    if (z.nativeSize) return native ?? 1;
+    return z.scale === 1 ? 1 : Math.min(z.scale, native ?? Infinity);
+  });
+
   constructor() {
+    // The original may finish loading after a wheel gesture, or the pane may
+    // grow when a histogram is hidden. Keep the next wheel step responsive.
+    effect(() => {
+      const z = this.zoom();
+      const limit = this.limit();
+      if (z.scale > limit || (z.nativeSize && limit > 1 && Number.isFinite(limit))) {
+        this.zoomChange.emit(limit === 1 ? { ...FIT_ZOOM } : this.rescale(z, limit));
+      }
+    });
+
     // No ResizeObserver in a browser-less test env; the zero fallback below is
     // what a pane that has never been measured reports anyway.
     if (typeof ResizeObserver === 'undefined') return;
@@ -117,6 +153,11 @@ export class SyncedZoomComponent {
 
   protected onFrameLoad(): void {
     this.measurePane();
+    const src = this.effectiveSrc();
+    const { w, h } = this.naturalSize();
+    if (w && h && src === (this.fullResSrc() || this.src())) {
+      this.original.set({ src, w, h });
+    }
   }
 
   /** The `object-contain` fit scale: how much `content` (natural image size)
@@ -141,7 +182,7 @@ export class SyncedZoomComponent {
     const { w: paneW, h: paneH } = this.paneSize();
     const { w: naturalW, h: naturalH } = this.naturalSize();
     if (!paneW || !paneH || !naturalW || !naturalH) return { x: 0, y: 0 };
-    const rendered = this.containFitScale(paneW, paneH, naturalW, naturalH) * this.zoom().scale;
+    const rendered = this.containFitScale(paneW, paneH, naturalW, naturalH) * this.renderedScale();
     return {
       x: Math.max(0, (paneW - naturalW * rendered) / 2),
       y: Math.max(0, (paneH - naturalH * rendered) / 2),
@@ -158,8 +199,16 @@ export class SyncedZoomComponent {
    *  next photo still gets its own suggestion. */
   private manuallyFramedSrc: string | null = null;
 
-  protected readonly transform = computed(() => {
-    const z = this.zoom();
+  private rescale(z: ZoomState, scale: number): ZoomState {
+    const ratio = scale / z.scale;
+    return { scale, tx: z.tx * ratio, ty: z.ty * ratio };
+  }
+
+  readonly transform = computed(() => {
+    if (this.zoom().nativeSize && (this.nativeScale() ?? 1) <= 1) {
+      return `translate(0px, 0px) scale(${this.renderedScale()})`;
+    }
+    const z = this.rescale(this.zoom(), this.renderedScale());
     return `translate(${z.tx}px, ${z.ty}px) scale(${z.scale})`;
   });
 
@@ -167,11 +216,11 @@ export class SyncedZoomComponent {
     const full = this.fullResSrc();
     // Past the fit scale the 1920px thumbnail is too soft to judge sharpness;
     // swap to the full-res source for the actual pixel peek.
-    return this.zoom().scale > SyncedZoomComponent.MIN_SCALE && full ? full : this.src();
+    return isZoomed(this.zoom()) && full ? full : this.src();
   });
 
   private clampScale(scale: number): number {
-    return Math.max(SyncedZoomComponent.MIN_SCALE, Math.min(SyncedZoomComponent.MAX_SCALE, scale));
+    return Math.max(SyncedZoomComponent.MIN_SCALE, Math.min(this.limit(), scale));
   }
 
   private markManuallyFramed(): void {
@@ -250,16 +299,23 @@ export class SyncedZoomComponent {
     this.dragging = false;
   }
 
-  /** Toggle fit <-> TOGGLE_SCALE, zooming in on the focus point. Public so the
-   *  darkroom's Z key runs this very math instead of duplicating it. */
-  toggleZoom(): void {
-    const scale = SyncedZoomComponent.TOGGLE_SCALE;
-    this.zoomChange.emit(this.zoom().scale > SyncedZoomComponent.MIN_SCALE
-      ? { ...FIT_ZOOM }
-      : { scale, ...this.translateForFocus(scale) });
-  }
-
   protected onDoubleClick(): void {
     this.toggleZoom();
+  }
+
+  /** Double-click and Z share the same fit / original size toggle. */
+  toggleZoom(): void {
+    if (isZoomed(this.zoom())) {
+      this.zoomChange.emit({ ...FIT_ZOOM });
+      return;
+    }
+    const limit = this.limit();
+    // Start loading every original together. Store the focus offset at fit
+    // until the largest scale is known, then rescale it with the image.
+    if (limit === 1 || !Number.isFinite(limit)) {
+      this.zoomChange.emit({ scale: 1, ...(limit === 1 ? FIT_ZOOM : this.translateForFocus(1)), nativeSize: true });
+      return;
+    }
+    this.zoomChange.emit({ scale: limit, ...this.translateForFocus(limit) });
   }
 }

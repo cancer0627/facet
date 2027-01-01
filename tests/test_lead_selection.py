@@ -98,8 +98,8 @@ def test_process_bursts_uses_composite_tiebreak(tmp_path):
     for path, filename, agg, eyes in rows:
         conn.execute(
             "INSERT INTO photos (path, filename, date_taken, aggregate, phash, "
-            "face_count, eyes_open_score, expression_score, tech_sharpness) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
+            "face_count, eyes_open_score, expression_score, tech_sharpness, image_width, image_height) "
+            "VALUES (?,?,?,?,?,?,?,?,?,6000,4000)",
             (path, filename, when, agg, phash, 1, eyes, 5.0, 5.0),
         )
     conn.commit()

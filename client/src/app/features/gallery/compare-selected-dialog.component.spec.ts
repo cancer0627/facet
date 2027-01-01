@@ -1,3 +1,4 @@
+import { By } from '@angular/platform-browser';
 import { TestBed } from '@angular/core/testing';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
 import { vi } from 'vitest';
@@ -46,14 +47,51 @@ describe('CompareSelectedDialogComponent', () => {
 
   it('a zoom from one pane drives every other pane', () => {
     const { fixture } = build(['/a.jpg', '/b.jpg']);
-    const panes = fixture.debugElement.queryAll(
-      (de) => de.componentInstance instanceof SyncedZoomComponent,
-    );
+    const panes = fixture.debugElement.queryAll(By.directive(SyncedZoomComponent));
     const next = { scale: 3, tx: 12, ty: -8 };
     panes[0].componentInstance.zoomChange.emit(next);
     fixture.detectChanges();
     expect(panes[0].componentInstance.zoom()).toEqual(next);
     expect(panes[1].componentInstance.zoom()).toEqual(next);
+  });
+
+  it('double-click toggles every pane between fit and its own original size', () => {
+    const { fixture } = build(['/a.jpg', '/b.jpg']);
+    const panes = fixture.debugElement.queryAll(By.directive(SyncedZoomComponent));
+    panes[0].nativeElement.dispatchEvent(new MouseEvent('dblclick'));
+    fixture.detectChanges();
+    for (const [index, pane] of panes.entries()) {
+      const host: HTMLElement = pane.nativeElement;
+      host.getBoundingClientRect = () => ({ width: 800, height: 600 } as DOMRect);
+      const img = host.querySelector('img')!;
+      Object.defineProperties(img, {
+        naturalWidth: { value: index ? 4000 : 1600 },
+        naturalHeight: { value: index ? 3000 : 1200 },
+      });
+      img.dispatchEvent(new Event('load'));
+      fixture.detectChanges();
+    }
+    expect(panes.map(pane => pane.componentInstance.transform())).toEqual([
+      'translate(0px, 0px) scale(2)', 'translate(0px, 0px) scale(5)',
+    ]);
+    expect(panes[0].componentInstance.zoom().scale).toBe(5);
+    panes[1].nativeElement.dispatchEvent(new MouseEvent('dblclick'));
+    fixture.detectChanges();
+    expect(panes.map(pane => pane.componentInstance.zoom())).toEqual([FIT_ZOOM, FIT_ZOOM]);
+  });
+
+  it('toggles the shared zoom with Z and ignores key repeats', () => {
+    const { fixture } = build(['/a.jpg', '/b.jpg']);
+    const panes = fixture.debugElement.queryAll(By.directive(SyncedZoomComponent));
+    const press = (repeat = false) => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', repeat }));
+      fixture.detectChanges();
+    };
+    press();
+    press(true);
+    expect(panes.map(p => p.componentInstance.zoom().nativeSize)).toEqual([true, true]);
+    press();
+    expect(panes.map(p => p.componentInstance.zoom())).toEqual([FIT_ZOOM, FIT_ZOOM]);
   });
 
   it('starts fitted and offers the reset only once zoomed', () => {

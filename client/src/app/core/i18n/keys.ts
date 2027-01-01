@@ -2043,6 +2043,7 @@ export const I18N = {
     face_size: "culling.face_size",
     face_size_tooltip: "culling.face_size_tooltip",
     subject_grid_title: "culling.subject_grid_title",
+    subject_unscored: "culling.subject_unscored",
     subject_sharpness: "culling.subject_sharpness",
     key_person: "culling.key_person",
     key_person_tooltip: "culling.key_person_tooltip",

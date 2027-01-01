@@ -5,21 +5,23 @@ from math import isfinite
 
 DEFAULT_BURST_WEIGHTS = (0.4, 0.25, 0.2, 0.15, 0.12, 0.15)
 _WEIGHT_NAMES = ('aggregate', 'aesthetic', 'sharpness', 'blink', 'eyes', 'expression')
+ANIMAL_COLUMNS = ('subject_sharpness', 'subject_prominence', 'animal_eye_sharpness', 'animal_head_sharpness')
 SCORE_COLUMNS = ('aggregate', 'aesthetic', 'tech_sharpness', 'is_blink', 'face_count',
                  'eyes_open_score', 'expression_score', 'category', 'eye_sharpness',
-                 'comp_score', 'learned_score')
+                 'comp_score', 'learned_score') + ANIMAL_COLUMNS
 # Additional stored inputs consumed by score_aggregate_for_category.
 GROUP_AGGREGATE_COLUMNS = (
     'iso', 'f_stop', 'isolation_bonus', 'histogram_spread', 'noise_sigma',
     'histogram_bimodality', 'leading_lines_score', 'exposure_score', 'color_score',
     'is_monochrome', 'contrast_score', 'face_quality', 'face_sharpness',
     'power_point_score', 'mean_saturation', 'aesthetic_iaa', 'face_quality_iqa',
-    'liqe_score', 'subject_sharpness', 'subject_prominence', 'subject_placement',
+    'liqe_score', 'subject_placement',
     'bg_separation', 'form_symmetry', 'form_balance', 'form_edge_entropy',
     'form_fractal', 'color_harmony', 'qrealign_score', 'aesthetic_v25', 'deqa_score',
     'is_silhouette', 'shadow_clipped', 'highlight_clipped',
 )
 _FACE_CATEGORIES = ('portrait', 'portrait_bw', 'group_portrait', 'human_others')
+_FOCUS_GAP = 2.0  # Points below the sharpest comparable detail on the 0–10 scale.
 
 
 def burst_weights_from_config(cfg):
@@ -42,6 +44,31 @@ def _metric(photo, key):
     return min(10.0, max(0.0, value))
 
 
+def _subject_detail(photo):
+    # An empty mask has a neutral placeholder score.
+    if _metric(photo, 'subject_prominence') != 0:
+        return _metric(photo, 'subject_sharpness')
+    return None
+
+
+def culling_sharpness(photo, category):
+    """Use subject detail for animals, including when scoring a mixed group."""
+    whole = _metric(photo, 'tech_sharpness')
+    if category not in ('wildlife', 'bird'):
+        return whole
+    subject = _subject_detail(photo)
+    head = _metric(photo, 'animal_head_sharpness')
+    eye = _metric(photo, 'animal_eye_sharpness')
+    if head is not None:
+        if eye is not None:
+            local = 0.6 * eye + 0.3 * head
+            return local / 0.9 if subject is None else local + 0.1 * subject
+        return head if subject is None else 0.8 * head + 0.2 * subject
+    if subject is None:
+        return whole
+    return subject if whole is None else 0.8 * subject + 0.2 * whole
+
+
 def compute_burst_score(photo, weights=DEFAULT_BURST_WEIGHTS):
     """Score a photo on its own for feeds without a near-duplicate group."""
     category = photo.get('category')
@@ -54,7 +81,7 @@ def _score(photo, weights, aggregate, category, face_profile, group_portrait, *,
     """Treat profile factors as multipliers so disabled components stay disabled."""
     overall, beauty, detail, blink, eyes, expression = weights
     faces = photo.get('face_count') or 0
-    sharpness = _metric(photo, 'tech_sharpness')
+    sharpness = culling_sharpness(photo, category)
     aesthetic = _metric(photo, 'aesthetic')
     composition = _metric(photo, 'comp_score')
     if category == 'landscape':
@@ -99,7 +126,26 @@ def _score(photo, weights, aggregate, category, face_profile, group_portrait, *,
 
 
 def ranking_key(photo):
-    return (-(photo.get('burst_score') or 0), photo.get('path') or '')
+    return (bool(photo.get('below_focus_threshold')), -(photo.get('burst_score') or 0),
+            photo.get('path') or '')
+
+
+def _apply_focus_gate(photos, category, face_profile):
+    """Compare like measurements only. Missing detail leaves the composite order intact."""
+    if face_profile:
+        details = [_metric(p, 'eye_sharpness') if p.get('face_count') else None for p in photos]
+        if not all(details):  # Zero also means unavailable eye landmarks.
+            return
+    elif category in ('wildlife', 'bird') and all(
+            _metric(p, 'animal_head_sharpness') is not None for p in photos):
+        details = [culling_sharpness(p, category) for p in photos]
+    else:
+        details = [_subject_detail(p) for p in photos]
+        if None in details:
+            return
+    cutoff = max(details) - _FOCUS_GAP
+    for photo, detail in zip(photos, details):
+        photo['below_focus_threshold'] = detail <= cutoff
 
 
 def rank_individual_photos(photos, weights=DEFAULT_BURST_WEIGHTS):
@@ -142,9 +188,14 @@ def rank_photos(photos, weights=DEFAULT_BURST_WEIGHTS, *, config=None):
 
     scored = []
     for photo, aggregate in zip(photos, aggregates):
+        photo = dict(photo)
+        photo.pop('below_focus_threshold', None)
         score = _score(photo, weights, aggregate, category, face_profile, group_portrait, grouped=True)
-        scored.append(dict(photo, burst_score=round(score, 2), scoring_category=category,
-                           category_conflict=conflict, culling_aggregate=aggregate))
+        photo.update(burst_score=round(score, 2), scoring_category=category,
+                     category_conflict=conflict, culling_aggregate=aggregate)
+        scored.append(photo)
+    if weights[2] > 0:
+        _apply_focus_gate(scored, category, face_profile)
     return sorted(scored, key=ranking_key)
 
 
@@ -153,7 +204,7 @@ def recommendation(ranked):
     if len(ranked) < 2:
         return {}
     best, second = ranked[:2]
-    gap = round(best['burst_score'] - second['burst_score'], 2)
+    gap = max(0.0, round(best['burst_score'] - second['burst_score'], 2))
     confidence = ('review' if best.get('category_conflict') or best['burst_score'] < 5 or gap < 0.2
                   else 'high' if gap >= 1 else 'medium')
     return {'runner_up_path': second['path'], 'score_gap': gap, 'selection_confidence': confidence}

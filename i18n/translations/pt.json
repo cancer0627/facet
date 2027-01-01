@@ -1218,7 +1218,7 @@
     "moment_confidence_range": "Confiança do momento",
     "compare": {
       "title": "A comparar {count} fotos",
-      "hint": "Roda para ampliar, arraste para deslocar — todos os painéis se movem juntos. Duplo clique para repor.",
+      "hint": "Roda para ampliar, arraste para deslocar — todos os painéis se movem juntos. Clique duas vezes ou prima Z para alternar entre ajustar à janela e tamanho real (1:1).",
       "reset_zoom": "Repor o zoom"
     },
     "clipping": {
@@ -2023,7 +2023,8 @@
     "face_size": "Tamanho",
     "face_size_tooltip": "Tamanho dos close-ups dos rostos",
     "subject_grid_title": "Sujeitos deste grupo",
-    "subject_sharpness": "Nitidez do sujeito (10 = o mais nítido do grupo)",
+    "subject_unscored": "Sem nota",
+    "subject_sharpness": "Nitidez do sujeito (0–10)",
     "key_person": "Pessoa principal",
     "key_person_tooltip": "A escolha do Facet sobre quem é o sujeito desta foto — o zoom aponta para este rosto",
     "reason": {

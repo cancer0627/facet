@@ -2637,7 +2637,7 @@
     }
   },
   "similarity_groups": {
-    "default_threshold": 0.85,
+    "default_threshold": 0.96,
     "min_group_size": 2,
     "max_photos": 10000,
     "max_group_size": 50

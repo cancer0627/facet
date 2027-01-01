@@ -11,7 +11,7 @@ import { AuthService } from '../../core/services/auth.service';
 import { I18nService } from '../../core/services/i18n.service';
 import { GalleryStore } from './gallery.store';
 import { BurstCullingComponent } from './burst-culling.component';
-import { SyncedZoomComponent } from './synced-zoom.component';
+import { FIT_ZOOM, SyncedZoomComponent } from './synced-zoom.component';
 import { HistogramComponent } from '../../shared/components/histogram/histogram.component';
 import { SwipeDecisionDirective, SWIPE_SETTLE_MS } from '../../shared/directives/swipe-decision.directive';
 
@@ -351,6 +351,15 @@ describe('BurstCullingComponent', () => {
       expect(kept?.has('/photo1.jpg')).toBe(true); // auto-selected
       expect(kept?.has('/photo2.jpg')).toBe(true);
       expect(kept?.has('/photo3.jpg')).toBe(true);
+    });
+
+    it('excludes a high-scoring soft frame from automatic selection', () => {
+      const group = component['groups']()[0];
+      component['strictness'].set(0);
+      const soft = { ...group.photos[1], burst_score: 10, below_focus_threshold: true };
+      const kept = component['computeAutoKeep']({ ...group, photos: [group.photos[0], soft] });
+      expect(kept.has(soft.path)).toBe(false);
+      expect(kept.has(group.best_path)).toBe(true);
     });
 
     it('should not mutate original map', () => {
@@ -1837,6 +1846,16 @@ describe('BurstCullingComponent', () => {
       expect(map.get('/w2.jpg')?.crop_sharpness_score).toBe(4);
     });
 
+    it('recomputes the full group even when one subject was already displayed', async () => {
+      component['subjectMap'].set(new Map([['/w1.jpg', subjectFor('/w1.jpg', 10)]]));
+      routePost({}, {
+        subjects_by_path: { '/w1.jpg': subjectFor('/w1.jpg', 5), '/w2.jpg': subjectFor('/w2.jpg', 10) },
+      });
+      await (component as any).loadSubjectsForGroup(wildlifeGroup);
+      expect(mockApi.post).toHaveBeenCalledWith('/culling-group/subjects', { paths: ['/w1.jpg', '/w2.jpg'] });
+      expect(component['subjectMap']().get('/w1.jpg')?.crop_sharpness_score).toBe(5);
+    });
+
     it('shows the strip for a group with subjects and no faces', async () => {
       routePost({ faces_by_path: {} }, {
         subjects_by_path: { '/w1.jpg': subjectFor('/w1.jpg', 10), '/w2.jpg': subjectFor('/w2.jpg', 4) },
@@ -2079,7 +2098,11 @@ describe('BurstCullingComponent', () => {
 
       rendered['onZoomToggle'](zKey());
 
-      expect(rendered['zoom']()).toEqual({ scale: 2, tx: -400, ty: 300 });
+      fixture.detectChanges();
+      measurePane(fixture);
+      fixture.nativeElement.querySelector('app-synced-zoom img').dispatchEvent(new Event('load'));
+      fixture.detectChanges();
+      expect(rendered['zoom']()).toEqual({ scale: 5, tx: -1000, ty: 750 });
       // The pane reads the shared zoom as an input, so the toggle only sees the
       // new scale once change detection has pushed it back down.
       fixture.detectChanges();
@@ -2094,19 +2117,22 @@ describe('BurstCullingComponent', () => {
 
       rendered['onZoomToggle'](zKey());
 
-      expect(rendered['zoom']()).toEqual({ scale: 2, tx: 0, ty: 0 });
+      expect(rendered['zoom']()).toEqual({ ...FIT_ZOOM, nativeSize: true });
       teardown();
     });
 
-    it('Z keeps the compare grid centred, having no single frame to aim at', async () => {
+    it.each(['2up', '4up'] as const)('Z targets the focused frame in %s comparison', async mode => {
       const { fixture, rendered, teardown } = await renderDarkroom({ '/k1.jpg': keyPerson() });
-      rendered['setCompareMode']('2up');
+      rendered['setCompareMode'](mode);
       fixture.detectChanges();
       measurePane(fixture);
 
       rendered['onZoomToggle'](zKey());
 
-      expect(rendered['zoom']()).toEqual({ scale: 2, tx: 0, ty: 0 });
+      expect(rendered['zoom']()).toEqual({ scale: 1, tx: -200, ty: 150, nativeSize: true });
+      fixture.detectChanges();
+      rendered['onZoomToggle'](zKey());
+      expect(rendered['zoom']()).toEqual(FIT_ZOOM);
       teardown();
     });
 
@@ -3446,6 +3472,22 @@ describe('BurstCullingComponent compare panes (rendered)', () => {
     [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')]
       .find(b => b.getAttribute('aria-label') === label);
   const keptPaths = () => [...(component['selectionsMap']().get(1) ?? [])];
+
+  it('syncs zoom and resets all panes while keeping the histograms mounted', () => {
+    openCompare();
+    const panes = fixture.debugElement.queryAll(By.directive(SyncedZoomComponent))
+      .map(el => el.componentInstance as SyncedZoomComponent);
+    const next = { scale: 3, tx: 12, ty: -8 };
+    panes[1].zoomChange.emit(next);
+    fixture.detectChanges();
+    expect(panes[0].zoom()).toEqual(next);
+
+    buttonFor('gallery.compare.reset_zoom')!.click();
+    fixture.detectChanges();
+    expect(panes.map(pane => pane.zoom())).toEqual([FIT_ZOOM, FIT_ZOOM]);
+    expect(buttonFor('gallery.compare.reset_zoom')).toBeUndefined();
+    expect(fixture.debugElement.queryAll(By.directive(HistogramComponent))).toHaveLength(2);
+  });
 
   it('loads each pane histogram from its own stored photo data without a thumbnail fallback', () => {
     const api = TestBed.inject(ApiService);

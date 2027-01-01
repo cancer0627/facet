@@ -34,7 +34,7 @@ from api.db_helpers import (
 from api.similarity_groups import compute_similarity_groups
 from api.routers.scenes import compute_scenes, apply_scene_cull, SceneConfirmBody
 from processing.burst_score import (
-    GROUP_AGGREGATE_COLUMNS, burst_weights_from_config, compute_burst_score,
+    ANIMAL_COLUMNS, GROUP_AGGREGATE_COLUMNS, burst_weights_from_config, compute_burst_score, culling_sharpness,
     rank_individual_photos, rank_photos, ranking_key, recommendation, score_columns,
 )
 from utils.date_utils import parse_date
@@ -336,7 +336,7 @@ def _resolve_cull_profile(name):
 # Thresholds for deriving a plain-language cull reason from already-loaded
 # signals. Kept conservative so reasons only appear when clearly meaningful.
 # The eyes/expression cutoffs come from scoring_config (_get_face_thresholds).
-_CULL_SHARP_DELTA = 1.0           # tech_sharpness gap vs best before flagging "soft"
+_CULL_SHARP_DELTA = 1.0           # Detail gap vs best before flagging "soft"
 _CULL_AESTHETIC_DELTA = 0.5       # aesthetic gap vs best before flagging "lower aesthetic"
 _CULL_AGGREGATE_DELTA = 0.3       # aggregate gap vs best before flagging "lower overall"
 
@@ -367,9 +367,10 @@ def _compute_cull_reason(photo, best):
             return {'key': 'eyes_closed', 'value': None}
 
     # 2. Softer than the best frame.
-    sharp = photo.get('tech_sharpness')
-    best_sharp = best.get('tech_sharpness') if best else None
-    if sharp is not None and best_sharp is not None and (best_sharp - sharp) >= _CULL_SHARP_DELTA:
+    sharp = culling_sharpness(photo, photo.get('scoring_category', photo.get('category')))
+    best_sharp = culling_sharpness(best, best.get('scoring_category', best.get('category'))) if best else None
+    if photo.get('below_focus_threshold') or (
+            sharp is not None and best_sharp is not None and (best_sharp - sharp) >= _CULL_SHARP_DELTA):
         return {'key': 'soft', 'value': None}
 
     # 3. Poorer expression than the best frame (face photos only).
@@ -431,6 +432,7 @@ def _format_group(photos, burst_group_id, *, config=None, near_duplicate=True):
             'is_burst_lead': p.get('is_burst_lead') or 0,
             'date_taken': p.get('date_taken'),
             'burst_score': p['burst_score'],
+            'below_focus_threshold': p.get('below_focus_threshold', False),
             'sequence_kind': p.get('sequence_kind'),
             'sequence_ev_offset': p.get('sequence_ev_offset'),
             'cull_reason': _compute_cull_reason(p, best),
@@ -712,7 +714,7 @@ async def select_burst_photos(
 @router.get("/api/similar-groups")
 def get_similar_groups(
     user: Optional[CurrentUser] = Depends(get_optional_user),
-    threshold: float = Query(0.85, ge=0.5, le=0.99),
+    threshold: float = Query(0.96, ge=0.5, le=0.99),
     page: int = Query(1, ge=1),
     per_page: int = Query(10, ge=1, le=50),
     seed: int = Query(0, ge=0),
@@ -964,7 +966,7 @@ def _fetch_similar_group_photos(conn, groups, vis_sql="1=1", vis_params=None, ma
             pd['is_burst_lead'] = 0
         for pd in photos:
             pd.pop('culling_aggregate', None)
-            for column in GROUP_AGGREGATE_COLUMNS:
+            for column in (*GROUP_AGGREGATE_COLUMNS, *ANIMAL_COLUMNS):
                 pd.pop(column, None)
         result[idx] = photos
     return result
@@ -1214,6 +1216,8 @@ def _culling_sort_key(group, sort, cat_needs, default_need):
     if sort == 'needs_comparisons':
         category = group.get('category') or ''
         return (cat_needs.get(category, default_need), group.get('count') or 0)
+    if group.get('score_gap') is not None:
+        return (group['score_gap'],)
     scores = sorted((p.get('burst_score') or 0) for p in photos)
     gap = scores[-1] - scores[-2] if len(scores) >= 2 else 0
     return (gap,)
@@ -1315,32 +1319,66 @@ async def api_culling_group_faces(
     return {'faces_by_path': faces_by_path, 'thresholds': thresholds}
 
 
-# Subject close-up strip: crop each photo's stored thumbnail to its persisted
-# BiRefNet subject box so a burst/similar group of non-face subjects (wildlife,
-# macro, products) can be compared at close-up. Pure read-only; no model runs.
-_SUBJECT_CROP_MARGIN = 0.06          # bbox expansion each side before cropping
-_SUBJECT_CROP_OUTPUT = 256           # longest-edge px of every crop (uniform scale)
+async def _rank_subject_page(conn, groups, chronological):
+    """Fill missing mask scores on the visible page, then reuse the shared ranking."""
+    from api.config import server_scoring_config
+    from api.subject_comparison import compare_subjects
+
+    candidates = [g for g in groups if g['type'] in ('burst', 'similar', 'manual_similar')
+                  and not g.get('sequence_kind') and len(g['photos']) >= 2
+                  and not any(p.get('face_count') for p in g['photos'])]
+    if not candidates or not any(r[1] == 'subject_bbox' for r in conn.execute('PRAGMA table_info(photos)')):
+        return
+    paths = {p['path'] for g in candidates for p in g['photos']}
+    rows = select_in_chunks(conn, f'SELECT path, subject_bbox, {score_columns(conn, for_group=True)} FROM photos '
+                            'WHERE path IN ({placeholders})', list(paths))
+    subjects = {r['path']: dict(r) for r in rows}
+    weights = _get_burst_weights()
+    config = server_scoring_config()
+
+    def rank():
+        for group in candidates:
+            photos = group['photos']
+            entries = [subjects.get(p['path']) for p in photos]
+            if not all(entries):
+                continue
+            missing = {p['path']: parse_subject_bbox(p['subject_bbox']) for p in entries
+                       if p['subject_sharpness'] is None}
+            if not missing or not all(missing.values()):
+                continue
+            metrics = compare_subjects(missing)
+            if any(metrics.get(path, {}).get('subject_sharpness') is None for path in missing):
+                continue
+            inputs = [dict(p, subject_sharpness=metrics[p['path']]['subject_sharpness'])
+                      if p['path'] in missing else p for p in entries]
+            ranked = rank_photos(inputs, weights, config=config)
+            best = ranked[0]
+            original = {p['path']: p for p in photos}
+            updated = {p['path']: dict(original[p['path']], burst_score=p['burst_score'],
+                                       below_focus_threshold=p.get('below_focus_threshold', False),
+                                       cull_reason=_compute_cull_reason(p, best)) for p in ranked}
+            order = photos if chronological else ranked
+            group.update(photos=[updated[p['path']] for p in order], best_path=best['path'],
+                         **recommendation(ranked))
+
+    await asyncio.to_thread(rank)
+
+
+# Offline previews never participate in the comparison.
+_SUBJECT_CROP_MARGIN = 0.06
+_SUBJECT_CROP_OUTPUT = 256
 _SUBJECT_CROP_QUALITY = 80
 
 
-def _subject_crop_and_sharpness(thumbnail_bytes, bbox):
-    """Crop a stored thumbnail to ``bbox`` (+ margin), return (data-URI, laplacian var).
-
-    The crop's longest edge is bounded to ``_SUBJECT_CROP_OUTPUT`` so a group's
-    crops compare at a common scale; ``crop_sharpness`` is the Laplacian variance
-    of that bounded crop (CPU, cv2). Returns ``(None, None)`` on any failure.
-    """
+def _subject_preview(thumbnail_bytes, bbox):
     import base64
     from io import BytesIO
-
-    import cv2
-    import numpy as np
     from PIL import Image
 
     try:
         img = Image.open(BytesIO(thumbnail_bytes)).convert('RGB')
     except (OSError, ValueError):
-        return None, None
+        return None
     w, h = img.size
     x0, y0, x1, y1 = bbox
     mx = (x1 - x0) * _SUBJECT_CROP_MARGIN
@@ -1350,16 +1388,14 @@ def _subject_crop_and_sharpness(thumbnail_bytes, bbox):
     px1 = int(min(1.0, x1 + mx) * w)
     py1 = int(min(1.0, y1 + my) * h)
     if px1 <= px0 or py1 <= py0:
-        return None, None
+        return None
     crop = img.crop((px0, py0, px1, py1))
     if max(crop.size) > _SUBJECT_CROP_OUTPUT:
         crop.thumbnail((_SUBJECT_CROP_OUTPUT, _SUBJECT_CROP_OUTPUT), Image.LANCZOS)
-    gray = cv2.cvtColor(np.asarray(crop), cv2.COLOR_RGB2GRAY)
-    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     buf = BytesIO()
     crop.save(buf, format='JPEG', quality=_SUBJECT_CROP_QUALITY)
     encoded = base64.b64encode(buf.getvalue()).decode('ascii')
-    return f"data:image/jpeg;base64,{encoded}", round(sharpness, 2)
+    return f"data:image/jpeg;base64,{encoded}"
 
 
 @router.post("/api/culling-group/subjects")
@@ -1371,14 +1407,7 @@ async def api_culling_group_subjects(
 
     Returns ``{subjects_by_path: {path: {path, has_subject, crop,
     subject_sharpness, subject_prominence, crop_sharpness, crop_sharpness_score}}}``.
-    Each crop is the stored 640px thumbnail cut to the persisted BiRefNet subject
-    box (``photos.subject_bbox``) with a small margin — the non-face analogue of
-    ``/api/culling-group/faces`` so bursts/similar groups of wildlife/macro/product
-    subjects can be compared at close-up. No model runs at request time: photos
-    with no persisted box (``subject_bbox`` NULL, or a near-full-frame box) return
-    ``has_subject: false`` rather than a faked center crop. ``crop_sharpness`` is
-    the Laplacian variance of the crop; ``crop_sharpness_score`` re-scales it to
-    0..10 within the group so the sharpest frame reads 10.
+    Missing scores use the same original-image mask scorer as batch analysis.
     """
     paths = [p for p in (body.paths or []) if p]
     if not paths:
@@ -1409,29 +1438,22 @@ async def api_culling_group_subjects(
             }
             for p in paths
         }
+        from api.subject_comparison import compare_subjects
+        boxes = {row[0]: parse_subject_bbox(row[2]) for row in row_data}
+        metrics = compare_subjects(
+            {path: boxes[path] for path, thumbnail, _, score, _ in row_data if score is None or not thumbnail},
+            {row[0]: row[3] for row in row_data})
         for path, thumbnail, subject_bbox, subject_sharpness, subject_prominence in row_data:
             entry = subjects_by_path[path]
             entry['subject_sharpness'] = subject_sharpness
             entry['subject_prominence'] = subject_prominence
-            bbox = parse_subject_bbox(subject_bbox)
-            if bbox is None or thumbnail is None:
-                continue
-            crop, crop_sharpness = _subject_crop_and_sharpness(thumbnail, bbox)
-            if crop is None:
-                continue
-            entry['has_subject'] = True
-            entry['crop'] = crop
-            entry['crop_sharpness'] = crop_sharpness
-
-        sharps = [
-            e['crop_sharpness'] for e in subjects_by_path.values()
-            if e['has_subject'] and e['crop_sharpness'] is not None
-        ]
-        max_sharp = max(sharps) if sharps else 0.0
-        if max_sharp > 0:
-            for e in subjects_by_path.values():
-                if e['has_subject'] and e['crop_sharpness'] is not None:
-                    e['crop_sharpness_score'] = round(10.0 * e['crop_sharpness'] / max_sharp, 2)
+            if path in metrics:
+                entry.update(metrics[path], has_subject=True)
+            elif boxes[path] and thumbnail:
+                crop = _subject_preview(thumbnail, boxes[path])
+                entry.update(crop=crop, has_subject=bool(crop))
+            if entry['has_subject'] and subject_sharpness is not None:
+                entry['crop_sharpness_score'] = subject_sharpness
         return subjects_by_path
 
     subjects_by_path = await asyncio.to_thread(_build_subjects)
@@ -1442,7 +1464,7 @@ async def api_culling_group_subjects(
 async def api_culling_groups(
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
-    similarity_threshold: float = Query(0.85, ge=0.5, le=1.0),
+    similarity_threshold: float = Query(0.96, ge=0.5, le=1.0),
     seed: int = Query(0),
     exclude_rejected: bool = Query(True),
     sort: str = Query('easiest'),
@@ -1490,6 +1512,8 @@ async def api_culling_groups(
                     _order_group_photos_by_capture(all_groups)
                 total_pages, offset = paginate(len(all_groups),page,per_page)
                 selected = all_groups[offset:offset+per_page]
+                selected = [dict(g) for g in selected]
+                await _rank_subject_page(conn, selected, sort == 'chronological')
                 attach_keeper_probs(conn,selected,user_id)
                 return {'groups':selected,'total_groups':len(all_groups),'page':page,
                         'per_page':per_page,'total_pages':total_pages}
@@ -1604,7 +1628,8 @@ async def api_culling_groups(
             all_groups = [g for g in all_groups if len(g['photos']) >= 2]
             total_groups = len(all_groups)
             total_pages, offset = paginate(total_groups, page, per_page)
-            page_groups = all_groups[offset:offset + per_page]
+            page_groups = [dict(g) for g in all_groups[offset:offset + per_page]]
+            await _rank_subject_page(conn, page_groups, sort == 'chronological')
             attach_keeper_probs(conn, page_groups, user_id)
 
             return {
@@ -1926,6 +1951,7 @@ def _auto_keep_split(photos, strictness, min_keep):
     keep_count = 1
     if margin > 0:
         while (keep_count < len(ranked)
+               and not ranked[keep_count].get('below_focus_threshold')
                and best_score - (ranked[keep_count].get('burst_score') or 0) <= margin):
             keep_count += 1
     keep_count = min(len(ranked), max(keep_count, min_keep))
@@ -2088,7 +2114,7 @@ def _collect_auto_cull_groups(conn, user_id, group_by, album_id, date_from, date
         if group_by in ('all', 'similar'):
             from api.config import _FULL_CONFIG
             threshold = float(
-                (_FULL_CONFIG.get('similarity_groups', {}) or {}).get('default_threshold', 0.85))
+                (_FULL_CONFIG.get('similarity_groups', {}) or {}).get('default_threshold', 0.96))
             _, similar_shuffled = _count_unreviewed_similar_groups(
                 conn, threshold, user_id, seed=0, exclude_rejected=True,
                 album_id=album_id, date_from=date_from, date_to=date_to,

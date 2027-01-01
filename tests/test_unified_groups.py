@@ -16,13 +16,29 @@ def conn(tmp_path):
     p=str(tmp_path/'unified.db');init_database(p)
     c=sqlite3.connect(p);c.row_factory=sqlite3.Row
     for p in 'abcdefghij':
-        c.execute('INSERT INTO photos(path,filename,star_rating,is_favorite,is_rejected) VALUES (?,?,4,1,0)',(p,p))
+        c.execute('INSERT INTO photos(path,filename,star_rating,is_favorite,is_rejected,image_width,image_height) '
+                  'VALUES (?,?,4,1,0,6000,4000)',(p,p))
     c.commit()
     with patch('api.db_helpers.get_visibility_clause',return_value=('1=1',[])), \
          patch('api.unified_culling.get_visibility_clause',return_value=('1=1',[])), \
          patch('api.routers.burst_culling.trigger_auto_retrain'):
         yield c
     c.close()
+
+
+@pytest.mark.parametrize('kind', ['burst', 'similar', 'bracket', 'panorama', 'hdr_panorama'])
+def test_auto_groups_require_matching_pixel_dimensions(conn, kind):
+    conn.execute("UPDATE photos SET image_width=4000,image_height=6000 WHERE path IN ('b','d')")
+    conn.execute("UPDATE photos SET image_width=5000 WHERE path='e'")
+    conn.execute("UPDATE photos SET image_height=3000 WHERE path='f'")
+    conn.execute("UPDATE photos SET image_width=NULL WHERE path IN ('g','h')")
+    conn.execute("UPDATE photos SET image_height=0 WHERE path IN ('i','j')")
+    candidate = {'kind': kind, 'paths': list('abcdefghij'), 'lead': 'b'}
+    groups = assign_auto_groups(conn, [candidate], [kind])
+    assert [g['paths'] for g in groups] == [['a', 'c'], ['b', 'd']]
+    assert groups[0]['group_id'] != groups[1]['group_id']
+    assert groups[1]['lead'] == 'b'
+    assert not conn.execute("SELECT 1 FROM photos WHERE path >= 'e' AND group_id IS NOT NULL").fetchone()
 
 
 def test_one_stored_id_with_read_only_legacy_aliases(conn):
@@ -134,6 +150,31 @@ def test_group_type_change_requires_full_visibility(conn):
     assert exc.value.status_code==404
     conn.rollback()
     assert [tuple(r) for r in conn.execute('SELECT * FROM photos')]==before
+
+
+def test_different_size_cannot_bridge_two_similarity_groups(conn):
+    import struct
+    # A and C each match B at 0.8, but only match each other at 0.28.
+    for path, x, y in [('a', .8, .6), ('b', 1., 0.), ('c', .8, -.6)]:
+        conn.execute('UPDATE photos SET clip_embedding=? WHERE path=?', (struct.pack('2f', x, y), path))
+    conn.execute("UPDATE photos SET image_width=3000 WHERE path='b'")
+    assert rebuild_similar_groups(conn, threshold=.75) == []
+    conn.execute("UPDATE photos SET image_width=6000 WHERE path='b'")
+    group, = rebuild_similar_groups(conn, threshold=.75)
+    # Even at the same size, B cannot bridge A and C.
+    assert set(group['paths']) == {'a', 'b'}
+
+
+def test_similar_flowers_require_close_pairwise_matches(conn):
+    import math
+    import struct
+    # Three close views (cosine >= .963), another flower at .92 to its nearest view.
+    for path, angle in zip('abcd', [0, .14, .27, .67]):
+        embedding = struct.pack('2f', math.cos(angle), math.sin(angle))
+        conn.execute('UPDATE photos SET clip_embedding=? WHERE path=?', (embedding, path))
+    group, = rebuild_similar_groups(conn)
+    assert set(group['paths']) == {'a', 'b', 'c'}
+    assert conn.execute("SELECT group_id FROM photos WHERE path='d'").fetchone()[0] is None
 
 
 def test_similarity_rebuild_respects_existing_memberships_and_processing_limit(conn):

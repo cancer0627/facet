@@ -19,13 +19,33 @@ def invalidate_groups(conn):
     conn.execute("DELETE FROM stats_cache WHERE key LIKE 'similarity_groups_%' OR key LIKE 'scenes_%'")
 
 
+def _same_size_candidates(candidates, current, claimed, kinds):
+    for candidate in sorted(candidates, key=lambda c: AUTO_PRIORITY[c['kind']]):
+        kind = candidate['kind']
+        by_size = defaultdict(list)
+        for path in dict.fromkeys(candidate['paths']):
+            row = current.get(path)
+            if row is None or path in claimed or row['group_source'] == 'manual':
+                continue
+            previous = row['group_type']
+            if previous not in kinds and previous in AUTO_PRIORITY and AUTO_PRIORITY[previous] < AUTO_PRIORITY[kind]:
+                continue
+            width, height = row['image_width'], row['image_height']
+            if (width or 0) > 0 and (height or 0) > 0:
+                by_size[width, height].append(path)
+        for paths in by_size.values():
+            if len(paths) >= 2:
+                yield candidate, paths
+
+
 def assign_auto_groups(conn, candidates, kinds):
     """按优先级写入检测结果；人工分组及更高优先级的归属不受影响。"""
     if not conn.in_transaction:
         conn.execute('BEGIN IMMEDIATE')
     kinds = set(kinds)
-    current = {r[0]: dict(zip(('path','group_id','group_type','group_source'),r)) for r in conn.execute(
-        'SELECT path, group_id, group_type, group_source FROM photos')}
+    cursor = conn.execute('SELECT path, group_id, group_type, group_source, image_width, image_height FROM photos')
+    names = [column[0] for column in cursor.description]
+    current = {r[0]: dict(zip(names, r)) for r in cursor}
     old = defaultdict(set)
     for row in current.values():
         if row['group_id'] is not None and row['group_type'] in kinds and row['group_source'] != 'manual':
@@ -40,19 +60,8 @@ def assign_auto_groups(conn, candidates, kinds):
                          "WHERE group_type=? AND COALESCE(group_source,'auto') != 'manual'", (kind,))
         assigned = []
         claimed = set()
-        for candidate in sorted(candidates, key=lambda c: AUTO_PRIORITY[c['kind']]):
+        for candidate, paths in _same_size_candidates(candidates, current, claimed, kinds):
             kind = candidate['kind']
-            paths = []
-            for path in dict.fromkeys(candidate['paths']):
-                row = current.get(path)
-                if row is None or path in claimed or row['group_source'] == 'manual':
-                    continue
-                previous = row['group_type']
-                if previous not in kinds and previous in AUTO_PRIORITY and AUTO_PRIORITY[previous] < AUTO_PRIORITY[kind]:
-                    continue
-                paths.append(path)
-            if len(paths) < 2:
-                continue
             gid = stable.get((kind, frozenset(paths)))
             if gid is None:
                 gid, next_id = next_id, next_id + 1
@@ -147,17 +156,19 @@ def migrate_photo_groups(conn):
         raise
 
 
-def rebuild_similar_groups(conn, threshold=0.85, max_group_size=50, max_photos=10000, weights=None,
+def rebuild_similar_groups(conn, threshold=None, max_group_size=50, max_photos=10000, weights=None,
                            *, config=None):
     """仅对没有更高优先级归属的照片形成相似组，编号持久保存。"""
-    import numpy as np
     from utils.embedding import bytes_to_normalized_embedding, filter_uniform_embeddings
-    from utils.union_find import UnionFind
+    from utils.embedding import DEFAULT_SIMILARITY_THRESHOLD, similar_photo_groups
     from config import ScoringConfig
     from processing.burst_score import burst_weights_from_config, rank_photos, score_columns
     config = config if config is not None else ScoringConfig(validate=False)
+    if threshold is None:
+        threshold = config.config.get('similarity_groups', {}).get('default_threshold', DEFAULT_SIMILARITY_THRESHOLD)
     weights = weights if weights is not None else burst_weights_from_config(config.config.get('burst_scoring'))
-    cursor = conn.execute(f"SELECT path,clip_embedding,{score_columns(conn, for_group=True)} FROM photos WHERE clip_embedding IS NOT NULL "
+    cursor = conn.execute(f"SELECT path,clip_embedding,image_width,image_height,{score_columns(conn, for_group=True)} FROM photos WHERE clip_embedding IS NOT NULL "
+                        "AND image_width > 0 AND image_height > 0 "
                         "AND (group_id IS NULL OR (group_type='similar' AND COALESCE(group_source,'auto')!='manual')) "
                         'ORDER BY date_taken DESC,path LIMIT ?', (max_photos,))
     names = [c[0] for c in cursor.description]
@@ -171,18 +182,9 @@ def rebuild_similar_groups(conn, threshold=0.85, max_group_size=50, max_photos=1
     embeddings, valid = filter_uniform_embeddings(embeddings, valid)
     candidates = []
     if len(embeddings) >= 2:
-        matrix = np.stack(embeddings)
-        uf = UnionFind(len(matrix))
-        for start in range(0, len(matrix), 500):
-            scores = matrix[start:start+500] @ matrix.T
-            for offset, score in enumerate(scores):
-                i = start + offset
-                for j in np.flatnonzero(score[i+1:] >= threshold) + i + 1:
-                    uf.union(i, int(j))
-        groups = defaultdict(list)
-        for i, row_index in enumerate(valid):
-            groups[uf.find(i)].append(dict(zip(names, rows[row_index])))
-        for members in groups.values():
+        sizes = [rows[index][2:4] for index in valid]
+        for indices in similar_photo_groups(embeddings, threshold, sizes):
+            members = [dict(zip(names, rows[valid[i]])) for i in indices]
             if 2 <= len(members) <= max_group_size:
                 ranked = rank_photos(members, weights, config=config)
                 candidates.append({'kind': 'similar', 'paths': [p['path'] for p in members],

@@ -1218,7 +1218,7 @@
     "moment_confidence_range": "Confiance du moment",
     "compare": {
       "title": "Comparaison de {count} photos",
-      "hint": "Molette pour zoomer, glisser pour déplacer : tous les volets bougent ensemble. Double-clic pour réinitialiser.",
+      "hint": "Molette pour zoomer, glisser pour déplacer : tous les volets bougent ensemble. Double-cliquez ou appuyez sur Z pour basculer entre la taille de la fenêtre et la taille réelle (1:1).",
       "reset_zoom": "Réinitialiser le zoom"
     },
     "clipping": {
@@ -2023,7 +2023,8 @@
     "face_size": "Taille",
     "face_size_tooltip": "Taille des gros plans de visage",
     "subject_grid_title": "Sujets de ce groupe",
-    "subject_sharpness": "Netteté du sujet (10 = le plus net du groupe)",
+    "subject_unscored": "Sans note",
+    "subject_sharpness": "Netteté du sujet (0–10)",
     "key_person": "Personne principale",
     "key_person_tooltip": "Le choix de Facet quant au sujet de cette photo — le zoom vise ce visage",
     "reason": {

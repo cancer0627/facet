@@ -4,13 +4,11 @@ import logging
 import sqlite3
 import time
 import json
-import numpy as np
-from collections import defaultdict
 
 from api.database import get_db_connection
 from processing.burst_score import burst_weights_from_config, rank_photos, score_columns
 from utils.embedding import bytes_to_normalized_embedding, filter_uniform_embeddings
-from utils.union_find import UnionFind
+from utils.embedding import DEFAULT_SIMILARITY_THRESHOLD, similar_photo_groups
 
 logger = logging.getLogger(__name__)
 
@@ -21,14 +19,14 @@ def _get_similarity_config():
         from api.config import _FULL_CONFIG
         sg = _FULL_CONFIG.get('similarity_groups', {})
         return {
-            'default_threshold': sg.get('default_threshold', 0.85),
+            'default_threshold': sg.get('default_threshold', DEFAULT_SIMILARITY_THRESHOLD),
             'min_group_size': sg.get('min_group_size', 2),
             'max_photos': sg.get('max_photos', 10000),
             'max_group_size': sg.get('max_group_size', 50),
         }
     except (KeyError, TypeError, ImportError):
         logger.debug("Failed to read similarity_groups config, using defaults", exc_info=True)
-        return {'default_threshold': 0.85, 'min_group_size': 2, 'max_photos': 10000, 'max_group_size': 50}
+        return {'default_threshold': DEFAULT_SIMILARITY_THRESHOLD, 'min_group_size': 2, 'max_photos': 10000, 'max_group_size': 50}
 
 
 def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=None,
@@ -36,7 +34,7 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
     """
     Compute groups of visually similar photos using stored CLIP/SigLIP embeddings.
 
-    Uses cosine similarity on embeddings, then connected components to form groups.
+    Uses cosine similarity on embeddings, requiring every pair in a group to match.
     Results cached in stats_cache table with TTL.
 
     Args:
@@ -91,7 +89,7 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
         config = server_scoring_config()
         weights = burst_weights_from_config(_FULL_CONFIG.get('burst_scoring'))
         # Include the scoring version and settings in legacy cache keys.
-        cache_key = f"similarity_groups_{threshold}_{min_size}_{user_id}_{album_id}_{date_from}_{date_to}_10k_v3_{config.version_hash}_{weights}"
+        cache_key = f"similarity_groups_{threshold}_{min_size}_{user_id}_{album_id}_{date_from}_{date_to}_10k_v4_{config.version_hash}_{weights}"
         cached = conn.execute(
             "SELECT value, updated_at FROM stats_cache WHERE key = ?",
             (cache_key,)
@@ -117,7 +115,7 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
         rows = conn.execute(
             f"""SELECT path, clip_embedding, {score_columns(conn, for_group=True)} FROM photos
                WHERE {' AND '.join(where)}
-               ORDER BY date_taken DESC
+               ORDER BY date_taken DESC, path
                LIMIT ?""",
             vis_params + album_params + window_params + [max_photos]
         ).fetchall()
@@ -143,35 +141,9 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
         if len(embeddings) < 2:
             return []
 
-        emb_matrix = np.stack(embeddings)
-        valid_paths = [paths[i] for i in valid_indices]
-
-        # Compute cosine similarity matrix (chunked to avoid OOM for large datasets)
-        n = len(emb_matrix)
-
-        # Union-Find for connected components
-        uf = UnionFind(n)
-
-        # Compute similarities in chunks (vectorized pair extraction)
-        chunk_size = 500
-        for i in range(0, n, chunk_size):
-            chunk = emb_matrix[i:i+chunk_size]
-            sims = chunk @ emb_matrix.T  # (chunk_size, n)
-            for ci in range(len(chunk)):
-                global_i = i + ci
-                # Upper triangle only: compare with indices > global_i
-                row = sims[ci, global_i + 1:]
-                js = np.where(row >= threshold)[0] + global_i + 1
-                for j in js:
-                    uf.union(global_i, int(j))
-
-        # Build groups
-        groups_map = defaultdict(list)
-        for idx in range(n):
-            groups_map[uf.find(idx)].append(valid_paths[idx])
-
         groups = []
-        for group_paths in groups_map.values():
+        for indices in similar_photo_groups(embeddings, threshold):
+            group_paths = [paths[valid_indices[i]] for i in indices]
             if min_size <= len(group_paths) <= max_group_size:
                 ranked = rank_photos((by_path[p] for p in group_paths), weights, config=config)
                 best_path = ranked[0]['path']

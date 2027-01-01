@@ -1220,7 +1220,7 @@
     "moment_confidence_range": "Moment Confidence",
     "compare": {
       "title": "Comparing {count} photos",
-      "hint": "Scroll to zoom, drag to pan — every pane moves together. Double-click to reset.",
+      "hint": "Scroll to zoom, drag to pan — every pane moves together. Double-click or press Z to switch between fit and actual size (1:1).",
       "reset_zoom": "Reset zoom"
     },
     "clipping": {
@@ -2027,7 +2027,8 @@
     "face_size": "Size",
     "face_size_tooltip": "Face close-up size",
     "subject_grid_title": "Subjects in this group",
-    "subject_sharpness": "Subject sharpness (10 = sharpest in group)",
+    "subject_unscored": "Unscored",
+    "subject_sharpness": "Subject sharpness (0–10)",
     "key_person": "Key person",
     "key_person_tooltip": "Facet's pick for who this photo is about — zooming targets this face",
     "reason": {

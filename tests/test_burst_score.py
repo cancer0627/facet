@@ -1,5 +1,32 @@
 """Ranking invariants for the shared keeper heuristic."""
+import pytest
+
 from processing.burst_score import compute_burst_score, rank_photos, recommendation
+
+
+@pytest.mark.parametrize('profile,metric', [
+    ({'category': 'macro'}, 'subject_sharpness'),
+    ({'category': 'portrait', 'face_count': 1}, 'eye_sharpness'),
+    ({'category': 'bird', 'animal_head_sharpness': 8, 'subject_sharpness': 8}, 'animal_eye_sharpness'),
+])
+def test_focus_gate_then_composite(profile, metric):
+    photos = [dict(profile, path=path, aggregate=score, **{metric: detail})
+              for path, score, detail in [('sharp', 5, 9), ('best', 7, 8.5), ('soft', 10, 4)]]
+    ranked = rank_photos(photos)
+    assert [p['path'] for p in ranked] == ['best', 'sharp', 'soft']
+    assert ranked[-1]['below_focus_threshold']
+    assert ranked[-1]['burst_score'] == round(compute_burst_score(photos[-1]), 2)
+
+
+def test_focus_gate_boundary_and_missing_detail():
+    photos = [dict(path='a', aggregate=7, subject_sharpness=9),
+              dict(path='b', aggregate=9, subject_sharpness=7)]
+    ranked = rank_photos(photos)
+    assert ranked[0]['path'] == 'a'
+    assert recommendation(ranked)['score_gap'] == 0
+    for score in (None, float('nan'), 7.01):
+        photos[1]['subject_sharpness'] = score
+        assert rank_photos(photos)[0]['path'] == 'b'
 
 
 def test_stable_tie_and_review():
@@ -34,6 +61,27 @@ def test_subject_profiles_change_the_winner():
     for category, expected in [('sports', 'sharp'), ('wildlife', 'sharp'), ('landscape', 'composed')]:
         ranked = rank_photos([dict(p, category=category) for p in photos])
         assert ranked[0]['path'] == expected
+
+
+def test_animal_detail_prioritizes_subject_and_respects_group_category():
+    for category in ('wildlife', 'bird'):
+        animal = dict(path='animal', category=category, tech_sharpness=2,
+                      subject_sharpness=7, subject_prominence=4)
+        assert compute_burst_score(animal) == pytest.approx(6)
+        background = dict(animal, path='grass', category='macro', tech_sharpness=9, subject_sharpness=1)
+        ranked = rank_photos([animal, background, dict(animal, path='other')])
+        assert ranked[-1]['path'] == 'grass'
+        assert ranked[-1]['burst_score'] == 2.6
+        assert compute_burst_score(dict(animal, category='sports')) == 2
+
+
+def test_animal_detail_fallbacks():
+    base = dict(category='wildlife', tech_sharpness=3)
+    for subject in (None, float('nan'), float('inf')):
+        assert compute_burst_score(dict(base, subject_sharpness=subject)) == pytest.approx(3)
+    assert compute_burst_score(dict(base, subject_sharpness=5, subject_prominence=0)) == pytest.approx(3)
+    assert compute_burst_score(dict(base, subject_sharpness=0, subject_prominence=4)) == pytest.approx(0.6)
+    assert compute_burst_score(dict(base, subject_sharpness=8, tech_sharpness=None)) == 8
 
 
 def test_mixed_categories_compare_under_majority_category():

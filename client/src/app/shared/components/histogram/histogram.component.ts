@@ -197,7 +197,7 @@ export class HistogramComponent {
    *  detail panel and the tooltip remember their channel mode independently. */
   readonly surface = input<HistogramSurface>('detail');
 
-  protected readonly I18N = I18N_KEYS;
+  protected get I18N() { return I18N_KEYS; }
 
   // Two independent sources, never mixed within a single rendered curve (the
   // widget only ever draws one mode at a time, so there is no view where

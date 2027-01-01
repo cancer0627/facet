@@ -28,7 +28,8 @@ import { InfiniteScrollDirective } from '../../shared/directives/infinite-scroll
 import { isTypingContext } from '../../shared/utils/keyboard';
 import { createLoupeState } from '../../shared/utils/loupe-state';
 import { useCoarsePointerSignal } from '../../shared/utils/media-query';
-import { SyncedZoomComponent, ZoomState, FIT_ZOOM } from './synced-zoom.component';
+import { CompareGridComponent, CompareResetComponent, COMPARE_THUMB_SIZE as DARKROOM_THUMB_SIZE } from './compare-grid.component';
+import { SyncedZoomComponent, ZoomState, FIT_ZOOM, isZoomed } from './synced-zoom.component';
 import { HistogramComponent } from '../../shared/components/histogram/histogram.component';
 import { HistogramMode, isHistogramMode } from '../../shared/utils/histogram';
 import { CompareFiltersService } from '../comparison/compare-filters.service';
@@ -176,10 +177,6 @@ type GroupBy = typeof GROUP_BY_VALUES[number];
 const KEEP_WHOLE_KINDS: readonly string[] = ['bracket', 'panorama', 'hdr_panorama'];
 const SORT_VALUES = ['easiest', 'redundant', 'best', 'recent', 'needs_comparisons', 'chronological'];
 
-/** Thumbnail width the darkroom displays. Shared with the peaking pipeline so
- *  the edge map is computed from the very pixels on screen. */
-const DARKROOM_THUMB_SIZE = 1920;
-
 /** Stable empty overlay map, so clearing an already-empty one is a no-op
  *  instead of a change-detection round for every darkroom navigation. */
 const NO_PEAKING_OVERLAYS = new Map<string, string>();
@@ -263,7 +260,7 @@ class RunGeneration {
     ThumbnailUrlPipe,
     FaceThumbnailUrlPipe,
     ImageUrlPipe,
-    SyncedZoomComponent,
+    SyncedZoomComponent, CompareGridComponent, CompareResetComponent,
     HistogramComponent,
     IsKeptPipe,
     IsDecidedPipe,
@@ -942,6 +939,7 @@ class RunGeneration {
                     [attr.aria-label]="I18N.culling.compare['4up'] | translate"
                     (click)="setCompareMode('4up')"><mat-icon>grid_view</mat-icon></button>
             @if (compareMode() !== 'single') {
+              <app-compare-reset [(zoom)]="zoom" />
               <button mat-icon-button [class.!text-white]="!compareHistogramVisible()"
                       [class.!text-[var(--mat-sys-primary)]]="compareHistogramVisible()"
                       [attr.aria-pressed]="compareHistogramVisible()"
@@ -1003,12 +1001,12 @@ class RunGeneration {
         </div>
         <!-- Per-pane overlays: the peaking edge map rides the image's own
              transform, the composition grid stays fixed to the frame box. -->
-        <ng-template #frameOverlays let-path="path">
+        <ng-template #frameOverlays let-path="path" let-pane="pane">
           @if (path | peakingOverlay:peakingOverlays(); as overlay) {
             <img [src]="overlay" alt="" aria-hidden="true"
                  class="absolute inset-0 w-full h-full object-contain origin-center
                         pointer-events-none opacity-60 will-change-transform"
-                 [style.transform]="frameTransform()" />
+                 [style.transform]="pane.transform()" />
           }
           @if (gridMode(); as grid) {
             @if (path | frameViewBox:frameSizes(); as viewBox) {
@@ -1066,7 +1064,7 @@ class RunGeneration {
                                [loupeZoom]="darkroomLoupeZoom()"
                                [alt]="lbPhoto.filename" />
               <ng-container [ngTemplateOutlet]="frameOverlays"
-                            [ngTemplateOutletContext]="{ path: lbPhoto.path }" />
+                            [ngTemplateOutletContext]="{ path: lbPhoto.path, pane: singlePane }" />
               <!-- Inset to the rendered photo, not to the pane: object-contain
                    letterboxes, so the pane's corner can be far off the image. -->
               <div class="absolute pointer-events-none"
@@ -1109,78 +1107,63 @@ class RunGeneration {
               }
             </div>
           } @else {
-            <div class="flex-1 min-h-0 grid grid-cols-2 gap-1 overflow-hidden p-1"
-                 [class.grid-rows-2]="compareMode() === '4up'"
-                 role="presentation"
-                 (click)="$event.stopPropagation()"
-                 (keydown)="onDarkroomKeydown($event)">
-              @for (photo of compareFrames(); track photo.path) {
-                <div class="flex flex-col w-full h-full min-h-0 rounded overflow-hidden">
-                  <div class="relative flex-1 min-h-0 overflow-hidden">
-                    <app-synced-zoom #pane class="w-full h-full min-h-0"
-                                     [src]="photo.path | thumbnailUrl:darkroomThumbSize"
-                                     [fullResSrc]="photo.path | imageUrl:true"
-                                     [zoom]="zoom()"
-                                     [focusPoint]="(photo.path | keySubjectForPath:keySubjectMap())?.center ?? null"
-                                     (zoomChange)="zoom.set($event)"
-                                     [loupeSrc]="photo.path | imageUrl:true"
-                                     [loupeActive]="darkroomLoupeEffective()"
-                                     [loupeZoom]="darkroomLoupeZoom()"
-                                     [alt]="photo.filename" />
-                    <ng-container [ngTemplateOutlet]="frameOverlays"
-                                  [ngTemplateOutletContext]="{ path: photo.path }" />
-                    <!-- Every per-frame mark traces the rendered photo, not the
-                         cell: a letterboxed pane put them up to 90px off the image,
-                         where they read as chrome about the pair rather than about
-                         this frame. The focus ring follows for the same reason. -->
-                    <div class="absolute pointer-events-none"
-                         [style.top.px]="pane.fitInsetY()" [style.bottom.px]="pane.fitInsetY()"
-                         [style.left.px]="pane.fitInsetX()" [style.right.px]="pane.fitInsetX()"
-                         [class.ring-2]="photo.path === lbPhoto.path"
-                         [class.ring-inset]="photo.path === lbPhoto.path"
-                         [class.ring-amber-400]="photo.path === lbPhoto.path">
-                      <ng-container [ngTemplateOutlet]="frameState"
-                                    [ngTemplateOutletContext]="{
-                                      kept: (photo.path | isKept:selectionsMap():lbGroup.group_id),
-                                      decided: (photo.path | isDecided:selectionsMap():lbGroup.group_id) }" />
-                      <!-- The ↑ / ↓ keys only ever reach the focused frame, so a
-                           compare grid needs a way to decide the pane the user is
-                           actually looking at. Same write as those keys. -->
-                      <div class="absolute bottom-2 right-2 flex items-center gap-2 pointer-events-auto">
-                        <button type="button"
-                                class="w-7 h-7 rounded-full bg-green-600 inline-flex items-center justify-center shadow transition-opacity hover:opacity-100 cursor-pointer"
-                                [class.opacity-70]="!(photo.path | isKept:selectionsMap():lbGroup.group_id)"
-                                [attr.aria-pressed]="photo.path | isKept:selectionsMap():lbGroup.group_id"
-                                [matTooltip]="I18N.culling.lightbox.keep | translate"
-                                [attr.aria-label]="photo.filename + ', ' + (I18N.culling.lightbox.keep | translate)"
-                                (click)="setPhotoKept(lbGroup, photo.path, true)">
-                          <mat-icon class="!text-base !w-4 !h-4 !leading-4 !text-white">check</mat-icon>
-                        </button>
-                        <button type="button"
-                                class="w-7 h-7 rounded-full bg-red-600 inline-flex items-center justify-center shadow transition-opacity hover:opacity-100 cursor-pointer"
-                                [class.opacity-70]="!(photo.path | isDecided:selectionsMap():lbGroup.group_id)"
-                                [attr.aria-pressed]="photo.path | isDecided:selectionsMap():lbGroup.group_id"
-                                [matTooltip]="I18N.culling.lightbox.reject | translate"
-                                [attr.aria-label]="photo.filename + ', ' + (I18N.culling.lightbox.reject | translate)"
-                                (click)="setPhotoKept(lbGroup, photo.path, false)">
-                          <mat-icon class="!text-base !w-4 !h-4 !leading-4 !text-white">close</mat-icon>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  @if (compareHistogramVisible()) {
-                    <!-- 仅使用照片已保存的测量数据；无曲线时隐藏整个区域，不提供缩略图采样源。 -->
-                    <div class="hidden has-[svg]:block shrink-0 bg-neutral-950 px-2 py-1">
-                      <div class="text-white/60 text-[10px] truncate">{{ photo.filename }}</div>
-                      <app-histogram [path]="photo.path"
-                                     [height]="48" [showModeToggle]="true"
-                                     [defaultMode]="compareHistogramDefaultMode()"
-                                     [indicatorPercent]="compareClippingIndicatorPercent()" />
-                    </div>
-                  }
+            <ng-template #compareOverlay let-photo let-pane="pane">
+              <ng-container [ngTemplateOutlet]="frameOverlays"
+                            [ngTemplateOutletContext]="{ path: photo.path, pane }" />
+              <!-- Every per-frame mark traces the rendered photo, not the
+                   cell: a letterboxed pane put them up to 90px off the image,
+                   where they read as chrome about the pair rather than about
+                   this frame. The focus ring follows for the same reason. -->
+              <div class="absolute pointer-events-none"
+                   [style.top.px]="pane.fitInsetY()" [style.bottom.px]="pane.fitInsetY()"
+                   [style.left.px]="pane.fitInsetX()" [style.right.px]="pane.fitInsetX()"
+                   [class.ring-2]="photo.path === lbPhoto.path"
+                   [class.ring-inset]="photo.path === lbPhoto.path"
+                   [class.ring-amber-400]="photo.path === lbPhoto.path">
+                <ng-container [ngTemplateOutlet]="frameState"
+                              [ngTemplateOutletContext]="{
+                                kept: (photo.path | isKept:selectionsMap():lbGroup.group_id),
+                                decided: (photo.path | isDecided:selectionsMap():lbGroup.group_id) }" />
+                <!-- The ↑ / ↓ keys only ever reach the focused frame, so a
+                     compare grid needs a way to decide the pane the user is
+                     actually looking at. Same write as those keys. -->
+                <div class="absolute bottom-2 right-2 flex items-center gap-2 pointer-events-auto">
+                  <button type="button"
+                          class="w-7 h-7 rounded-full bg-green-600 inline-flex items-center justify-center shadow transition-opacity hover:opacity-100 cursor-pointer"
+                          [class.opacity-70]="!(photo.path | isKept:selectionsMap():lbGroup.group_id)"
+                          [attr.aria-pressed]="photo.path | isKept:selectionsMap():lbGroup.group_id"
+                          [matTooltip]="I18N.culling.lightbox.keep | translate"
+                          [attr.aria-label]="photo.filename + ', ' + (I18N.culling.lightbox.keep | translate)"
+                          (click)="setPhotoKept(lbGroup, photo.path, true)">
+                    <mat-icon class="!text-base !w-4 !h-4 !leading-4 !text-white">check</mat-icon>
+                  </button>
+                  <button type="button"
+                          class="w-7 h-7 rounded-full bg-red-600 inline-flex items-center justify-center shadow transition-opacity hover:opacity-100 cursor-pointer"
+                          [class.opacity-70]="!(photo.path | isDecided:selectionsMap():lbGroup.group_id)"
+                          [attr.aria-pressed]="photo.path | isDecided:selectionsMap():lbGroup.group_id"
+                          [matTooltip]="I18N.culling.lightbox.reject | translate"
+                          [attr.aria-label]="photo.filename + ', ' + (I18N.culling.lightbox.reject | translate)"
+                          (click)="setPhotoKept(lbGroup, photo.path, false)">
+                    <mat-icon class="!text-base !w-4 !h-4 !leading-4 !text-white">close</mat-icon>
+                  </button>
                 </div>
-              }
-            </div>
+              </div>
+            </ng-template>
+            <ng-template #compareHistogram let-photo>
+              <!-- 仅使用照片已保存的测量数据；无曲线时隐藏整个区域，不提供缩略图采样源。 -->
+              <div class="hidden has-[svg]:block shrink-0 bg-neutral-950 px-2 py-1">
+                <app-histogram [path]="photo.path"
+                               [height]="48" [showModeToggle]="true"
+                               [defaultMode]="compareHistogramDefaultMode()"
+                               [indicatorPercent]="compareClippingIndicatorPercent()" />
+              </div>
+            </ng-template>
+            <app-compare-grid [photos]="compareFrames()" [(zoom)]="zoom"
+                              [subjects]="keySubjectMap()"
+                              [loupeActive]="darkroomLoupeEffective()" [loupeZoom]="darkroomLoupeZoom()"
+                              [overlay]="compareOverlay" [footer]="compareHistogramVisible() ? compareHistogram : null"
+                              role="presentation" (click)="$event.stopPropagation()"
+                              (keydown)="onDarkroomKeydown($event)" />
           }
           <!-- Footer status -->
           <div class="px-4 py-3 text-center"
@@ -1344,7 +1327,7 @@ class RunGeneration {
                   @if (subject.has_subject) {
                     <button type="button"
                             class="flex flex-col items-center gap-1 flex-shrink-0 cursor-zoom-in"
-                            [matTooltip]="I18N.culling.subject_sharpness | translate"
+                            [matTooltip]="(subject.crop_sharpness_score === null ? I18N.culling.subject_unscored : I18N.culling.subject_sharpness) | translate"
                             (click)="focusPhotoInLightbox(pIdx)">
                       <div class="relative">
                         <img [src]="subject.crop"
@@ -1355,6 +1338,10 @@ class RunGeneration {
                         @if (subject.crop_sharpness_score !== null) {
                           <div class="absolute top-0 right-0 bg-black/60 text-white/80 text-[9px] leading-none px-1 py-0.5 rounded-bl">
                             {{ subject.crop_sharpness_score | number:'1.0-1' }}
+                          </div>
+                        } @else {
+                          <div class="absolute top-0 right-0 bg-black/75 text-amber-200 text-[10px] px-1 rounded-bl">
+                            {{ I18N.culling.subject_unscored | translate }}
                           </div>
                         }
                         <div class="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/70 text-white text-[10px] leading-none">{{ pIdx + 1 }}</div>
@@ -1526,7 +1513,7 @@ export class BurstCullingComponent implements OnDestroy {
   private readonly loupe = createLoupeState();
   protected readonly loupeActive = this.loupe.loupeActive;
   protected readonly loupeZoom = this.loupe.loupeZoom;
-  protected readonly similarityThreshold = signal(85);
+  protected readonly similarityThreshold = signal(96);
   /** Auto-keep strictness (0-100): higher keeps fewer photos below the best. */
   protected readonly strictness = signal(100);
 
@@ -1655,7 +1642,7 @@ export class BurstCullingComponent implements OnDestroy {
   protected readonly swipeEnabled = computed(
     () => this.coarsePointer.isCoarsePointer()
       && this.compareMode() === 'single'
-      && this.zoom().scale <= SyncedZoomComponent.MIN_SCALE,
+      && !isZoomed(this.zoom()),
   );
 
   /** One-line swipe hint, shown until the user says they have read it. */
@@ -1705,7 +1692,7 @@ export class BurstCullingComponent implements OnDestroy {
    *  to pan a magnified image and a lens fighting for the same cursor makes
    *  neither usable. */
   protected readonly darkroomLoupeEffective = computed(() =>
-    this.darkroomLoupeActive() && this.zoom().scale <= SyncedZoomComponent.MIN_SCALE);
+    this.darkroomLoupeActive() && !isZoomed(this.zoom()));
   protected toggleDarkroomLoupe(): void {
     const next = !this.darkroomLoupeActive();
     this.darkroomLoupeActive.set(next);
@@ -1721,18 +1708,12 @@ export class BurstCullingComponent implements OnDestroy {
   /** Guards against a superseded pass publishing over a newer one. */
   private readonly peakingRun = new RunGeneration();
 
+  /** Use the same thumbnail width for display and focus peaking. */
   protected readonly darkroomThumbSize = DARKROOM_THUMB_SIZE;
-
-  /** The image transform of every pane, shared with the peaking overlay so the
-   *  edge map pans and zooms with the frame instead of being recomputed. */
-  protected readonly frameTransform = computed(() => {
-    const z = this.zoom();
-    return `translate(${z.tx}px, ${z.ty}px) scale(${z.scale})`;
-  });
 
   /** Whether the panes have swapped to their full-resolution source. A computed
    *  boolean, so panning at a fixed scale never re-triggers the peaking pass. */
-  private readonly darkroomHiRes = computed(() => this.zoom().scale > SyncedZoomComponent.MIN_SCALE);
+  private readonly darkroomHiRes = computed(() => isZoomed(this.zoom()));
 
   protected readonly gridModeLabel = computed(() => {
     const mode = this.gridMode();
@@ -1917,6 +1898,7 @@ export class BurstCullingComponent implements OnDestroy {
   /** The single-view zoom pane, so the Z key runs the pane's own focus-aware
    *  zoom math (which needs the pane rect) rather than a second copy of it. */
   private readonly zoomPane = viewChild(SyncedZoomComponent);
+  private readonly compareGrid = viewChild(CompareGridComponent);
 
   /** photo path -> detected faces, loaded lazily when a lightbox group opens. */
   protected readonly faceMap = signal<Map<string, CullingFace[]>>(new Map());
@@ -2418,7 +2400,7 @@ export class BurstCullingComponent implements OnDestroy {
     const margin = (100 - this.strictness()) / 100 * 5;
     if (margin > 0) {
       for (const photo of group.photos) {
-        if (bestScore - photo.burst_score <= margin) {
+        if (!photo.below_focus_threshold && bestScore - photo.burst_score <= margin) {
           kept.add(photo.path);
         }
       }
@@ -2783,8 +2765,11 @@ export class BurstCullingComponent implements OnDestroy {
    * one as much as a portrait does.
    */
   private async loadCloseupsForGroup(group: CullingGroup): Promise<void> {
+    const request = ++this.subjectRequest;
+    this.subjectMap.set(new Map());
     await this.loadFacesForGroup(group);
     await this.loadKeySubjectsForGroup(group);
+    if (request !== this.subjectRequest) return;
     const hasFaces = group.photos.some(p => (this.faceMap().get(p.path)?.length ?? 0) > 0);
     if (!hasFaces) await this.loadSubjectsForGroup(group);
   }
@@ -2835,25 +2820,21 @@ export class BurstCullingComponent implements OnDestroy {
     });
   }
 
-  /**
-   * Lazily fetch subject close-up crops for the focused group in one batch call.
-   * Each crop is the stored thumbnail cut to the persisted BiRefNet subject box
-   * with a group-normalized sharpness score. Cached in subjectMap; already-loaded
-   * paths are skipped. Degrades silently: photos without a subject box just don't
-   * appear in the strip.
-   */
+  private subjectRequest = 0;
+
+  /** Fetch independent subject crops and scores for this group. */
   private async loadSubjectsForGroup(group: CullingGroup): Promise<void> {
-    const missing = group.photos.filter(p => !this.subjectMap().has(p.path));
-    if (missing.length === 0) return;
+    const request = ++this.subjectRequest;
+    if (!group.photos.length) return;
     try {
       const data = await firstValueFrom(
         this.api.post<{ subjects_by_path: Record<string, CullingSubject> }>(
-          '/culling-group/subjects', { paths: missing.map(p => p.path) },
+          '/culling-group/subjects', { paths: group.photos.map(p => p.path) },
         ),
       );
-      this.applySubjects(missing, data.subjects_by_path ?? {});
+      if (request === this.subjectRequest) this.applySubjects(group.photos, data.subjects_by_path ?? {});
     } catch {
-      this.applySubjects(missing);
+      if (request === this.subjectRequest) this.applySubjects(group.photos);
     }
   }
 
@@ -2903,25 +2884,21 @@ export class BurstCullingComponent implements OnDestroy {
     this.stepLightbox(group, 1);
   }
 
-  /** Z toggles the darkroom zoom (fit ↔ 2×) when open, else the grid hover loupe.
-   *  In single view the pane does it, so the key subject is what lands under the
-   *  loupe; the compare grid has no single frame to aim at and stays centred. */
+  /** Z acts like a double-click on the focused frame, or toggles the loupe outside the darkroom. */
   @HostListener('document:keydown.z', ['$event'])
   protected onZoomToggle(event: Event): void {
-    if (isTypingContext(event)) return;
-    if (!this.lightboxGroup()) {
+    if ((event instanceof KeyboardEvent && event.repeat) || isTypingContext(event)) return;
+    const group = this.lightboxGroup();
+    if (!group) {
       this.loupeActive.set(!this.loupeActive());
       return;
     }
     event.preventDefault();
-    const pane = this.compareMode() === 'single' ? this.zoomPane() : undefined;
-    if (pane) {
-      pane.toggleZoom();
-      return;
+    if (this.compareMode() === 'single') {
+      this.zoomPane()?.toggleZoom();
+    } else {
+      this.compareGrid()?.toggleZoom(group.photos[this.lightboxIndex()]?.path);
     }
-    this.zoom.set(this.zoom().scale > SyncedZoomComponent.MIN_SCALE
-      ? FIT_ZOOM
-      : { scale: SyncedZoomComponent.TOGGLE_SCALE, tx: 0, ty: 0 });
   }
 
   /** P toggles focus peaking over the open darkroom's frames. */

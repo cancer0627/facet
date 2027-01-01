@@ -110,3 +110,38 @@ def filter_uniform_embeddings(embeddings, associated=None):
         return filtered_emb, filtered_assoc
     else:
         return [e for e in embeddings if e.shape[0] == target_dim]
+
+# Automatic culling needs a close visual match, not just a shared subject category.
+DEFAULT_SIMILARITY_THRESHOLD = 0.96
+
+
+def similar_photo_groups(embeddings, threshold, sizes=None):
+    """Greedily join the closest compatible group in stable input order.
+
+    Every pair must pass the threshold. A photo similar to two different
+    subjects cannot bridge their groups. Keep only a chunk of scores in memory.
+    """
+    matrix = np.stack(embeddings)
+    memberships = []
+    groups = []
+    for start in range(0, len(matrix), 500):
+        chunk = matrix[start:start + 500]
+        scores = chunk @ matrix[:start + len(chunk)].T
+        for i, row in enumerate(scores, start):
+            matches = np.flatnonzero(row[:i] >= threshold)
+            checked = set()
+            for j in matches[np.argsort(-row[matches], kind='stable')]:
+                if sizes is not None and sizes[i] != sizes[j]:
+                    continue
+                group_id = memberships[j]
+                if group_id in checked:
+                    continue
+                checked.add(group_id)
+                if np.all(row[groups[group_id]] >= threshold):
+                    break
+            else:
+                group_id = len(groups)
+                groups.append([])
+            groups[group_id].append(i)
+            memberships.append(group_id)
+    return groups

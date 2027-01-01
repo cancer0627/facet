@@ -259,6 +259,7 @@ def _seed(db_path, rows, columns=_SEED_COLUMNS):
         columns = tuple('group_id' if name == 'burst_group_id' else name for name in columns)
         for row in rows:
             values = dict(zip(columns,row))
+            values.update(image_width=6000, image_height=4000)
             values['group_type'] = 'burst' if values.get('group_id') is not None else None
             values['group_source'] = 'auto' if values.get('group_id') is not None else None
             conn.execute(f"INSERT INTO photos ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})", list(values.values()))

@@ -2440,7 +2440,17 @@ class Facet:
             return
 
         # Phase 1: Pre-generate thumbnails (CPU work, no DB lock held)
+        from models import animal_focus
         for res, pil_img in results_with_images:
+            eye = head = None
+            if animal_focus.is_candidate(res) and pil_img is not None:
+                try:
+                    bird = res.get('category') == 'bird' or animal_focus.is_bird(res.get('tags'))
+                    eye, head = animal_focus.measure(pil_img, bird, res.get('subject_bbox'))
+                except Exception as exc:
+                    logger.warning("Animal focus unavailable for %s: %s", res['path'], exc)
+            res['animal_eye_sharpness'] = eye
+            res['animal_head_sharpness'] = head
             self.populate_vcg_scores(res)
             res['thumbnail'] = generate_photo_thumbnail(
                 thumbnail_source(res['path'], pil_img))
@@ -2492,6 +2502,7 @@ class Facet:
                         aesthetic_iaa, face_quality_iqa, liqe_score,
                         qrealign_score, aesthetic_v25, deqa_score,
                         subject_sharpness, subject_prominence, subject_placement, bg_separation, subject_bbox,
+                        animal_eye_sharpness, animal_head_sharpness,
                         form_symmetry, form_balance, form_edge_entropy, form_fractal, color_harmony,
                         vcg_suitability_score, vcg_submission_score, vcg_score_version, vcg_scored_at,
                         gps_latitude, gps_longitude, scanned_at, render_version
@@ -2515,6 +2526,7 @@ class Facet:
                         :aesthetic_iaa, :face_quality_iqa, :liqe_score,
                         :qrealign_score, :aesthetic_v25, :deqa_score,
                         :subject_sharpness, :subject_prominence, :subject_placement, :bg_separation, :subject_bbox,
+                        :animal_eye_sharpness, :animal_head_sharpness,
                         :form_symmetry, :form_balance, :form_edge_entropy, :form_fractal, :color_harmony,
                         :vcg_suitability_score, :vcg_submission_score, :vcg_score_version, :vcg_scored_at,
                         :gps_latitude, :gps_longitude, datetime('now'), {DISPLAY_RENDER_VERSION}
@@ -2668,7 +2680,7 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
     weights = burst_weights_from_config(config.config.get('burst_scoring'))
     burst_config = config.get_burst_detection_settings()
     similarity = config.config.get('similarity_groups', {})
-    similar_options = dict(weights=weights, config=config, threshold=similarity.get('default_threshold', .85),
+    similar_options = dict(weights=weights, config=config,
                            max_group_size=similarity.get('max_group_size', 50),
                            max_photos=similarity.get('max_photos', 10000))
     similarity_percent = burst_config.get('similarity_threshold_percent', 88)
@@ -2683,10 +2695,10 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
 
     with get_connection(db_path) as conn:
         photos = conn.execute(
-            f"SELECT path, date_taken, phash, {score_columns(conn, for_group=True)} "
+            f"SELECT path, date_taken, phash, image_width, image_height, {score_columns(conn, for_group=True)} "
             "FROM photos WHERE phash IS NOT NULL "
             "AND COALESCE(group_source,'auto') != 'manual' AND (group_type IS NULL OR group_type IN ('burst','similar')) "
-            + ("AND group_id IS NULL " if only_unassigned else "") + "ORDER BY date_taken"
+            + ("AND group_id IS NULL " if only_unassigned else "") + "ORDER BY image_width, image_height, date_taken"
         ).fetchall()
         if not photos:
             from db.photo_groups import rebuild_similar_groups
@@ -2766,7 +2778,9 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
                     group['lead'] = row['path']
             candidates.extend(existing.values())
         for i in range(1, len(photos)):
-            if is_similar_to_burst(photos[i], current_burst, max_hamming_distance, time_window_minutes, rapid_burst_seconds):
+            if (photos[i]['image_width'] == current_burst[0]['image_width']
+                    and photos[i]['image_height'] == current_burst[0]['image_height']
+                    and is_similar_to_burst(photos[i], current_burst, max_hamming_distance, time_window_minutes, rapid_burst_seconds)):
                 current_burst.append(photos[i])
             else:
                 add_burst(current_burst)

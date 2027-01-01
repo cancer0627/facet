@@ -20,6 +20,7 @@ export interface CullingPhoto {
   is_burst_lead: number;
   date_taken: string | null;
   burst_score: number;
+  below_focus_threshold?: boolean;
   eyes_open_score?: number | null;
   expression_score?: number | null;
   cull_reason?: CullReason;
@@ -62,7 +63,7 @@ export interface CullingSubject {
   subject_sharpness: number | null;
   subject_prominence: number | null;
   crop_sharpness: number | null;
-  /** Group-normalized 0..10 sharpness (sharpest crop reads 10). */
+  /** Per-photo subject sharpness on a fixed 0..10 scale. */
   crop_sharpness_score: number | null;
 }
 
@@ -248,7 +249,7 @@ export class IsKeyFacePipe implements PipeTransform {
   }
 }
 
-/** Tailwind ring color for a subject crop, ranking by the group-normalized
+/** Tailwind ring color for a subject crop, ranking by the per-photo
  *  sharpness score: green = sharpest tier, amber = mid, red = softest. */
 @Pipe({ name: 'subjectRingClass' })
 export class SubjectRingClassPipe implements PipeTransform {

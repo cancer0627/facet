@@ -63,10 +63,38 @@ describe('SyncedZoomComponent', () => {
     expect(api(make({ scale: 1.5, tx: 0, ty: 0 })).effectiveSrc()).toBe('/full.jpg');
   });
 
-  it('zooms in on wheel up and clamps to the max', () => {
-    const f = make({ scale: 7.5, tx: 0, ty: 0 });
+  function loadImage(f: ComponentFixture<SyncedZoomComponent>, size = NATURAL) {
+    measure(f, size);
+    f.nativeElement.querySelector('img')!.dispatchEvent(new Event('load'));
+    f.detectChanges();
+  }
+
+  it('stops at original pixels, even when the original allows more than 8x', () => {
+    const f = make({ scale: 9, tx: 0, ty: 0 });
+    loadImage(f, { width: 8000, height: 4000 });
     const z = emitted(f, () => api(f).onWheel({ deltaY: -1, preventDefault: () => {} }));
-    expect(z.scale).toBe(SyncedZoomComponent.MAX_SCALE);
+    expect(z.scale).toBe(10);
+  });
+
+  it('uses the full image height for a portrait and ignores the thumbnail', () => {
+    const f = make();
+    loadImage(f, { width: 400, height: 600 });
+    expect(f.componentInstance.nativeScale()).toBeNull();
+    apply(f, { scale: 4.9, tx: 0, ty: 0 });
+    loadImage(f, { width: 2000, height: 3000 });
+    expect(emitted(f, () => api(f).onWheel({ deltaY: -1, preventDefault: () => {} })).scale).toBe(5);
+    apply(f, FIT_ZOOM);
+    f.componentRef.setInput('fullResSrc', '/next.jpg');
+    f.detectChanges();
+    expect(f.componentInstance.nativeScale()).toBeNull();
+  });
+
+  it('caps the rendered frame at 1:1 while a larger neighbour keeps zooming', () => {
+    const f = make({ scale: 4, tx: 10, ty: 0 });
+    f.componentRef.setInput('groupLimit', 6);
+    loadImage(f, { width: 1600, height: 1200 });
+    expect(api(f).transform()).toBe('translate(5px, 0px) scale(2)');
+    expect(emitted(f, () => api(f).onWheel({ deltaY: -1, preventDefault: () => {} })).scale).toBeCloseTo(4.6);
   });
 
   it('snaps back to fit when wheeling out to scale 1', () => {
@@ -75,11 +103,23 @@ describe('SyncedZoomComponent', () => {
     expect(z).toEqual(FIT_ZOOM);
   });
 
-  it('double-click toggles fit <-> 2x', () => {
+  it('double-click requests the original and a second click cancels the pending zoom', () => {
     const fitted = make(FIT_ZOOM);
-    expect(emitted(fitted, () => api(fitted).onDoubleClick()).scale).toBe(2);
+    const pending = emitted(fitted, () => api(fitted).onDoubleClick());
+    apply(fitted, pending);
+    expect(api(fitted).effectiveSrc()).toBe('/full.jpg');
+    expect(emitted(fitted, () => api(fitted).onDoubleClick())).toEqual(FIT_ZOOM);
     const zoomed = make({ scale: 3, tx: 5, ty: 5 });
     expect(emitted(zoomed, () => api(zoomed).onDoubleClick())).toEqual(FIT_ZOOM);
+  });
+
+  it('can switch to a smaller original and back to fit', () => {
+    const f = make();
+    apply(f, emitted(f, () => api(f).onDoubleClick()));
+    loadImage(f, { width: 400, height: 300 });
+    expect(api(f).transform()).toBe('translate(0px, 0px) scale(0.5)');
+    apply(f, emitted(f, () => api(f).onDoubleClick()));
+    expect(api(f).transform()).toBe('translate(0px, 0px) scale(1)');
   });
 
   it('pans only when zoomed past fit', () => {
@@ -109,7 +149,8 @@ describe('SyncedZoomComponent', () => {
       const fixture = make(zoom);
       fixture.componentRef.setInput('focusPoint', focus);
       fixture.detectChanges();
-      measure(fixture);
+      fixture.componentRef.setInput('fullResSrc', null);
+      loadImage(fixture);
       return fixture;
     }
 
@@ -118,23 +159,23 @@ describe('SyncedZoomComponent', () => {
 
       const z = emitted(f, () => api(f).onDoubleClick());
 
-      expect(z).toEqual({ scale: 2, tx: -400, ty: 300 });
+      expect(z).toEqual({ scale: 5, tx: -1000, ty: 750 });
       apply(f, z);
-      expect(api(f).transform()).toBe('translate(-400px, 300px) scale(2)');
+      expect(api(f).transform()).toBe('translate(-1000px, 750px) scale(5)');
     });
 
-    it('the Z key runs the same math as a double-click', () => {
+    it('the Z key uses the same native scale and focus as double-click', () => {
       const f = focused();
 
       const z = emitted(f, () => f.componentInstance.toggleZoom());
 
-      expect(z).toEqual({ scale: 2, tx: -400, ty: 300 });
+      expect(z).toEqual({ scale: 5, tx: -1000, ty: 750 });
     });
 
     it('stays centred without a focus point, and zooming back out still resets to fit', () => {
       const f = focused(FIT_ZOOM, null);
 
-      expect(emitted(f, () => api(f).onDoubleClick())).toEqual({ scale: 2, tx: 0, ty: 0 });
+      expect(emitted(f, () => api(f).onDoubleClick())).toEqual({ scale: 5, tx: 0, ty: 0 });
 
       apply(f, { scale: 2, tx: 0, ty: 0 });
       expect(emitted(f, () => api(f).onDoubleClick())).toEqual(FIT_ZOOM);
@@ -144,7 +185,7 @@ describe('SyncedZoomComponent', () => {
       const f = focused();
       measure(f, { width: 0, height: 0 });
 
-      expect(emitted(f, () => api(f).onDoubleClick())).toEqual({ scale: 2, tx: 0, ty: 0 });
+      expect(emitted(f, () => api(f).onDoubleClick())).toEqual({ scale: 5, tx: 0, ty: 0 });
     });
 
     it('wheeling off fit re-frames, but a further step keeps the user crop', () => {
@@ -170,7 +211,7 @@ describe('SyncedZoomComponent', () => {
 
       apply(f, FIT_ZOOM);
 
-      expect(emitted(f, () => a.onDoubleClick())).toEqual({ scale: 2, tx: 0, ty: 0 });
+      expect(emitted(f, () => a.onDoubleClick())).toEqual({ scale: 5, tx: 0, ty: 0 });
     });
 
     it('stops re-framing once the user has wheeled the frame past fit', () => {
@@ -179,7 +220,7 @@ describe('SyncedZoomComponent', () => {
 
       apply(f, FIT_ZOOM);
 
-      expect(emitted(f, () => api(f).onDoubleClick())).toEqual({ scale: 2, tx: 0, ty: 0 });
+      expect(emitted(f, () => api(f).onDoubleClick())).toEqual({ scale: 5, tx: 0, ty: 0 });
     });
 
     it('releases the latch when the pane moves to another frame', () => {
@@ -190,9 +231,9 @@ describe('SyncedZoomComponent', () => {
 
       f.componentRef.setInput('src', '/next.jpg');
       apply(f, FIT_ZOOM);
-      measure(f);
+      loadImage(f);
 
-      expect(emitted(f, () => a.onDoubleClick())).toEqual({ scale: 2, tx: -400, ty: 300 });
+      expect(emitted(f, () => a.onDoubleClick())).toEqual({ scale: 5, tx: -1000, ty: 750 });
     });
   });
 

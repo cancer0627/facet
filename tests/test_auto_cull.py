@@ -118,6 +118,12 @@ class TestAutoKeepSplit:
         assert [p['path'] for p in keep] == ['/a.jpg']
         assert [p['path'] for p in reject] == ['/b.jpg', '/c.jpg']
 
+    def test_focus_gate_precedes_margin_but_respects_min_keep(self):
+        soft = dict(path='soft', burst_score=10, below_focus_threshold=True)
+        photos = [soft, self._PHOTOS[0]]
+        assert _auto_keep_split(photos, 0, 1) == ([self._PHOTOS[0]], [soft])
+        assert _auto_keep_split(photos, 100, 2) == ([self._PHOTOS[0], soft], [])
+
     def test_strictness_0_keeps_all_within_five_points(self):
         keep, reject = _auto_keep_split(self._PHOTOS, 0, 1)
         assert [p['path'] for p in keep] == ['/a.jpg', '/b.jpg']

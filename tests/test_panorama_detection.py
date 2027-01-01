@@ -277,7 +277,7 @@ def _seed_sweep(db_path, frames=12, start_second=0, degrees_per_frame=5.0):
     with sqlite3.connect(db_path) as conn:
         conn.executemany(
             "INSERT INTO photos (path, filename, date_taken, camera_model, focal_length, "
-            "f_stop, shutter_speed, iso, thumbnail) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            "f_stop, shutter_speed, iso, thumbnail, image_width, image_height) VALUES (?,?,?,?,?,?,?,?,?,6000,4000)", rows)
         conn.commit()
     return [row[0] for row in rows]
 
@@ -442,7 +442,7 @@ class TestParallelAnalysis:
         with sqlite3.connect(db) as conn:
             conn.executemany(
                 "INSERT INTO photos (path, filename, date_taken, camera_model, focal_length, "
-                "f_stop, shutter_speed, iso, thumbnail) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+                "f_stop, shutter_speed, iso, thumbnail, image_width, image_height) VALUES (?,?,?,?,?,?,?,?,?,6000,4000)", rows)
             conn.commit()
 
         result = detect_panoramas(str(db))
@@ -689,8 +689,8 @@ class TestIncrementalRunnerVsBracketPass:
         with sqlite3.connect(db_path) as conn:
             conn.executemany(
                 "INSERT INTO photos (path, filename, date_taken, camera_model, "
-                "focal_length, f_stop, shutter_speed, iso, phash, scanned_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+                "focal_length, f_stop, shutter_speed, iso, phash, scanned_at, image_width, image_height) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,6000,4000)", rows)
             conn.commit()
         return [row[0] for row in rows]
 

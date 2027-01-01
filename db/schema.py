@@ -179,6 +179,8 @@ PHOTOS_COLUMNS = [
 
     # Subject saliency metrics (BiRefNet)
     ('subject_sharpness', 'REAL'),   # Laplacian variance on subject mask
+    ('animal_eye_sharpness', 'REAL'),
+    ('animal_head_sharpness', 'REAL'),
     ('subject_prominence', 'REAL'),  # Subject area ratio
     ('subject_placement', 'REAL'),   # Rule-of-thirds score for subject centroid
     ('bg_separation', 'REAL'),       # Subject-background separation quality
