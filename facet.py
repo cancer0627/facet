@@ -634,6 +634,7 @@ UNKNOWN_LIBRARY_JOB = {'pid': None, 'kind': 'library job', 'origin': 'unknown'}
 DEFAULT_SCAN_STALE_SECONDS = 120
 
 LIBRARY_JOB_ARGS = (
+    'backfill_potential',
     'backfill_clipping',
     'backfill_focal_35mm',
     'cluster_faces_force',
@@ -1845,18 +1846,7 @@ def _run_scan(args, resumed_run):
     # 3. Finalization
     scorer.commit()
 
-    # 4. Process bursts
-    # Note: Run --cluster-faces-incremental separately if person_ids are needed for grouping
-    emit_progress('bursts', force=True)
-    process_bursts(scorer.db_path, scorer.config.config_path)
-
-    # 5. Name the deliberate multi-exposure sets burst grouping just swallowed,
-    # and move each group's lead onto its base exposure. Must follow the bursts
-    # step: it is that grouping it corrects.
-    emit_progress('sequences', force=True)
-    detect_all_sequences(scorer.db_path, scorer.config.config_path, incremental=True)
-
-    # 6. Auto-tag photos using stored CLIP/SigLIP embeddings
+    # 4. Auto-tag photos using stored CLIP/SigLIP embeddings
     emit_progress('tagging', force=True)
     from tag_existing import run_tagging, resolve_scan_tagger
 
@@ -1865,11 +1855,25 @@ def _run_scan(args, resumed_run):
     # vocabulary (building a tagger from scorer.model is None yields no tags).
     tagger = resolve_scan_tagger(scorer)
 
-    tagged = run_tagging(scorer.db_path, tagger, scorer.config)
+    changed_paths = []
+    tagged = run_tagging(scorer.db_path, tagger, scorer.config, changed_paths=changed_paths)
+    if changed_paths:
+        scorer.update_all_aggregates(use_embeddings=False, photo_path=changed_paths)
     if tagged:
         logger.info("Tagged %d photos with missing tags.", tagged)
     elif tagged == 0:
         logger.info("No new tags assigned (all photos already tagged, or none cleared the similarity threshold).")
+
+    # 5. Process bursts
+    # Note: Run --cluster-faces-incremental separately if person_ids are needed for grouping
+    emit_progress('bursts', force=True)
+    process_bursts(scorer.db_path, scorer.config.config_path)
+
+    # 6. Name the deliberate multi-exposure sets burst grouping just swallowed,
+    # and move each group's lead onto its base exposure. Must follow the bursts
+    # step: it is that grouping it corrects.
+    emit_progress('sequences', force=True)
+    detect_all_sequences(scorer.db_path, scorer.config.config_path, incremental=True)
 
     # 7. Narrative moments — cheap (cosine over the embeddings just computed),
     # so label newly-scanned photos automatically. Reuses the scorer's
@@ -2247,6 +2251,17 @@ def main():
         elif apply_recs:
             logger.info("No recommendations to apply.")
 
+        exit()
+
+    if args.backfill_potential:
+        from processing.edit_potential import refresh_potential
+        init_database(args.db)
+        with get_connection(args.db, row_factory=False) as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            total, scored, changed = refresh_potential(conn)
+            conn.commit()
+        logger.info("Editing potential: %d/%d scored, %d changed, %d insufficient data",
+                    scored, total, changed, total - scored)
         exit()
 
     # Derive per-channel clipping from stored histograms (no image decode)
@@ -3210,6 +3225,17 @@ def main():
         logger.info("Run --recompute-tags and --recompute-average to update tags and scores.")
         exit()
 
+    # Manual tag refreshes share the scan's index and scoring dependencies.
+    if args.recompute_tags_vlm or args.recompute_tags:
+        from db.tags import sync_photo_tags
+        from processing.scorer import Facet
+        retagged = []
+
+        def store_tags(conn, path, tags):
+            conn.execute("UPDATE photos SET tags=?, config_version=NULL WHERE path=?", (tags, path))
+            sync_photo_tags(conn, [(path, tags)])
+            retagged.append(path)
+
     # Recompute tags using VLM model (loads images from disk)
     if args.recompute_tags_vlm:
         from models.model_manager import ModelManager
@@ -3264,16 +3290,16 @@ def main():
                     tags_batch = tagger.tag_batch(images, max_tags=max_tags)
                     for path, tag_list in zip(paths, tags_batch):
                         tags = tags_to_string(tag_list) if tag_list else None
-                        conn.execute(
-                            "UPDATE photos SET tags = ? WHERE path = ?",
-                            (tags, path)
-                        )
+                        store_tags(conn, path, tags)
                         updated += 1
                 conn.commit()
 
         if model_manager is not None:
             model_manager.unload_all()
         logger.info("Updated tags for %d photos", updated)
+        if retagged:
+            Facet(args.db, args.config, lightweight=True).update_all_aggregates(
+                use_embeddings=False, photo_path=retagged)
         exit()
 
     # Tag only what has no tags yet -- the same work the scan's tail does, made
@@ -3301,8 +3327,13 @@ def main():
         logger.info("Tagging %d photo(s) with no tags (threshold %.2f, max %d)...",
                     pending, threshold, max_tags)
         tagger = build_clip_tagger(config)
+        from processing.scorer import Facet
+        changed_paths = []
         tagged = tag_untagged_photos(args.db, tagger, threshold, max_tags,
-                                     verbose=args.verbose)
+                                     verbose=args.verbose, changed_paths=changed_paths)
+        if changed_paths:
+            Facet(args.db, args.config, lightweight=True).update_all_aggregates(
+                use_embeddings=False, photo_path=changed_paths)
         logger.info("Tagged %d photo(s).", tagged)
         exit()
 
@@ -3351,10 +3382,7 @@ def main():
                             row['clip_embedding'], threshold=threshold, max_tags=max_tags
                         )
                         tags = tags_to_string(tag_list) if tag_list else None
-                        conn.execute(
-                            "UPDATE photos SET tags = ? WHERE path = ?",
-                            (tags, row['path'])
-                        )
+                        store_tags(conn, row['path'], tags)
                         updated += 1
                 conn.commit()
             logger.info("Updated tags for %d photos", updated)
@@ -3395,10 +3423,7 @@ def main():
 
                         tag_list = tagger.tag_image(pil_img, max_tags=max_tags)
                         tags = tags_to_string(tag_list) if tag_list else None
-                        conn.execute(
-                            "UPDATE photos SET tags = ? WHERE path = ?",
-                            (tags, row['path'])
-                        )
+                        store_tags(conn, row['path'], tags)
                         updated += 1
                     conn.commit()
             else:
@@ -3428,10 +3453,7 @@ def main():
                             tags_batch = tagger.tag_batch(images, max_tags=max_tags)
                             for path, tag_list in zip(paths, tags_batch):
                                 tags = tags_to_string(tag_list) if tag_list else None
-                                conn.execute(
-                                    "UPDATE photos SET tags = ? WHERE path = ?",
-                                    (tags, path)
-                                )
+                                store_tags(conn, path, tags)
                                 updated += 1
 
                     conn.commit()
@@ -3439,6 +3461,9 @@ def main():
             model_manager.unload_all()
             logger.info("Updated tags for %d photos", updated)
 
+        if retagged:
+            Facet(args.db, args.config, lightweight=True).update_all_aggregates(
+                use_embeddings=False, photo_path=retagged)
         exit()
 
     if args.detect_moments or args.recompute_moments:

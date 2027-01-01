@@ -34,7 +34,7 @@ _CRITIQUE_COLS = [
     'face_ratio', 'face_count', 'is_monochrome', 'is_blink',
     'is_silhouette', 'is_group_portrait',
     'highlight_clipped', 'shadow_clipped', 'tags', 'shutter_speed',
-    'focal_length', 'f_stop', 'iso',
+    'focal_length', 'f_stop', 'iso', 'potential_score',
 ]
 
 _PERSONALIZED_COLS = [
@@ -196,7 +196,8 @@ class TestCritiqueEndpoint:
     def test_rule_critique_success(self, client, tmp_path):
         """Rule mode returns breakdown, strengths, weaknesses, and category."""
         db = str(tmp_path / "critique.db")
-        _make_db(db, [_make_photo()])
+        _make_db(db, [_make_photo(mean_luminance=0.24, highlight_clipped=0, shadow_clipped=0,
+                                  potential_score=6.25, exposure_score=5)])
 
         fake_result = {
             "category": "landscape",
@@ -227,6 +228,14 @@ class TestCritiqueEndpoint:
         assert len(body["breakdown"]) == 1
         assert isinstance(body["strengths"], list)
         assert isinstance(body["weaknesses"], list)
+        assert body["edit_plan"]["profile"] == "facet-preview-v1"
+        assert body["edit_plan"]["potential"] == {
+            "score": 6.25, "level": "high", "focus": "try_exposure",
+        }
+        assert body["edit_plan"]["adjustments"][0] == {
+            "control": "exposure", "value": 0.25, "unit": "EV",
+            "reason": "low_light", "metric": "mean_luminance", "observed": 0.24,
+        }
 
 
     def test_vlm_mode_unavailable(self, client, tmp_path):

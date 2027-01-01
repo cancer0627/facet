@@ -283,12 +283,14 @@ def person_thumbnail(
     return Response(content="Person thumbnail not found", status_code=404)
 
 
-def _stored_thumbnail_response(path, request):
+def _stored_thumbnail_response(path):
     """Serve the stored thumbnail as a stand-in for an unavailable original."""
     with get_db() as conn:
         row = conn.execute("SELECT thumbnail FROM photos WHERE path = ?", (path,)).fetchone()
     if row and row['thumbnail']:
-        return _cached_image_response(row['thumbnail'], request)
+        # A missing original or a failed decode may recover on the next request.
+        return Response(content=row['thumbnail'], media_type='image/jpeg',
+                        headers={'Cache-Control': 'no-store'})
     return Response(content="Not found", status_code=404)
 
 
@@ -325,7 +327,7 @@ def image(
         real_disk = resolve_photo_disk_path(row['path'])
     except HTTPException:
         if want_fallback:
-            return _stored_thumbnail_response(path, request)
+            return _stored_thumbnail_response(path)
         return Response(content="Not found", status_code=404)
 
     # Convert RAW files to JPEG for browser display (cached to avoid repeated conversion)
@@ -338,7 +340,7 @@ def image(
         except (OSError, ValueError, RuntimeError):
             logger.exception("Failed to convert RAW file: %s", real_disk)
             if want_fallback:
-                return _stored_thumbnail_response(path, request)
+                return _stored_thumbnail_response(path)
             return Response(content="Failed to convert RAW file", status_code=500)
 
     # Convert HEIF/HEIC to JPEG for browser compatibility (Firefox lacks native support)
@@ -351,7 +353,7 @@ def image(
         except Exception:
             logger.exception("Failed to convert HEIF file: %s", real_disk)
             if want_fallback:
-                return _stored_thumbnail_response(path, request)
+                return _stored_thumbnail_response(path)
             return Response(content="Failed to convert HEIF file", status_code=500)
 
     # Convert TIFF to JPEG: the only new-format extension no major browser
@@ -367,7 +369,7 @@ def image(
         except Exception:
             logger.exception("Failed to convert TIFF file: %s", real_disk)
             if want_fallback:
-                return _stored_thumbnail_response(path, request)
+                return _stored_thumbnail_response(path)
             return Response(content="Failed to convert TIFF file", status_code=500)
 
     return FileResponse(real_disk)

@@ -57,7 +57,7 @@ def test_closed_eyes_low():
 
 
 def test_half_open_mid():
-    # EAR 0.20 sits between EAR_CLOSED (0.12) and EAR_OPEN (0.28) -> ~5.
+    # A partially open eye should not saturate.
     score = FA.compute_eyes_open_score(_face(ear_l=0.20, ear_r=0.20))
     assert 3.5 <= score <= 6.5
 

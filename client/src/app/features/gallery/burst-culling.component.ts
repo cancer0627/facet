@@ -40,7 +40,7 @@ import { firstValueFrom } from 'rxjs';
 import { I18N, I18N_KEYS as I18N_KEYS_TABLE } from '../../core/i18n/keys';
 import {
   IsKeptPipe, IsDecidedPipe, IsConfirmedPipe, IsPassingPipe, PassCountdownPipe,
-  CullReasonPipe, FacesForPathPipe, FacePoorExpressionPipe, FaceRingClassPipe,
+  CullReasonPipe, KeeperComparisonPipe, FacesForPathPipe, FacePoorExpressionPipe, FaceRingClassPipe,
   FaceDimmedPipe, WeightRemainingPipe, CullGroupIconPipe, CullGroupLabelPipe,
   SortIconPipe, CategoryIconPipe, CullProfileIconPipe, CullPreviewUrlPipe,
   SubjectForPathPipe, SubjectRingClassPipe, EvOffsetPipe, GroupOverridePipe,
@@ -271,6 +271,7 @@ class RunGeneration {
     IsPassingPipe,
     PassCountdownPipe,
     CullReasonPipe,
+    KeeperComparisonPipe,
     FacesForPathPipe,
     FacePoorExpressionPipe,
     FaceRingClassPipe,
@@ -641,6 +642,24 @@ class RunGeneration {
                   }
                 </div>
               }
+              @let comparison = group | keeperComparison;
+              @if (comparison) {
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pt-2 text-xs">
+                  <span class="rounded px-2 py-1 font-medium"
+                        [ngClass]="comparison.confidence === 'review'
+                          ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                          : 'bg-[var(--mat-sys-surface-container-highest)]'">
+                    {{ I18N.culling.pick[comparison.confidence] | translate }}
+                  </span>
+                  <span>{{ I18N.culling.pick[comparison.advantage] | translate }}</span>
+                  <span class="tabular-nums">{{ I18N.culling.pick.gap | translate }} {{ comparison.gap | number:'1.2-2' }}</span>
+                  <button type="button" class="inline-flex min-w-0 items-center gap-1 rounded px-2 py-1 text-[var(--mat-sys-primary)] hover:underline"
+                          (click)="openLightbox(group, comparison.index); $event.stopPropagation()">
+                    <mat-icon class="!text-base !w-4 !h-4 !leading-4" aria-hidden="true">zoom_in</mat-icon>
+                    <span class="truncate">{{ I18N.culling.pick.second | translate }} · {{ comparison.second.filename || comparison.second.path }}</span>
+                  </button>
+                </div>
+              }
               <!-- Photos -->
               <div class="flex gap-2 md:gap-3 overflow-x-auto px-2 py-3 items-center transition-opacity duration-300 [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[var(--mat-sys-outline-variant)] [&::-webkit-scrollbar-track]:bg-transparent"
                    [class.pointer-events-none]="(group | isConfirmed:confirmedGroups())"
@@ -671,6 +690,10 @@ class RunGeneration {
                     @if (photo.path === group.best_path) {
                       <div class="absolute top-2 left-2 px-2 py-0.5 rounded bg-green-600 text-white text-xs font-bold">
                         {{ I18N.culling.auto_best | translate }}
+                      </div>
+                    } @else if (photo.path === comparison?.second?.path) {
+                      <div class="absolute top-2 left-2 px-2 py-0.5 rounded bg-sky-800 text-white text-xs font-bold">
+                        {{ I18N.culling.pick.second | translate }}
                       </div>
                     } @else if (photo.cull_reason; as reason) {
                       <div class="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 text-white text-xs font-medium max-w-[160px] truncate">
@@ -860,6 +883,7 @@ class RunGeneration {
 
     <!-- Lightbox overlay -->
     @if (lightboxGroup(); as lbGroup) {
+      @let lbComparison = lbGroup | keeperComparison;
       <!-- cdkTrapFocus without auto-capture: the effect below focuses the container
            itself, so Space/arrows reach the darkroom shortcuts instead of whichever
            toolbar button auto-capture would have landed on. -->
@@ -1167,6 +1191,11 @@ class RunGeneration {
               <!-- The status that follows is the focused frame's alone. Spanning
                    the whole width under a grid of panes, unnamed, it read as a
                    verdict on all of them. -->
+              @if (lbComparison && lbPhoto.path === lbComparison.second.path) {
+                <span class="text-sky-300 text-xs font-bold">{{ I18N.culling.pick.second | translate }}</span>
+              } @else if (lbComparison && lbPhoto.path === lbComparison.best.path) {
+                <span class="text-green-400 text-xs font-bold">{{ I18N.culling.auto_best | translate }}</span>
+              }
               <span class="text-white/60 text-sm mr-2">{{ lbPhoto.filename }}</span>
             }
             @if (lbPhoto.path | isKept:selectionsMap():lbGroup.group_id) {
@@ -1290,6 +1319,8 @@ class RunGeneration {
                     </div>
                     @if (photo.path === lbGroup.best_path) {
                       <span class="text-green-400 text-[10px] font-bold">{{ I18N.culling.auto_best | translate }}</span>
+                    } @else if (lbComparison && photo.path === lbComparison.second.path) {
+                      <span class="text-sky-300 text-[10px] font-bold">{{ I18N.culling.pick.second | translate }}</span>
                     } @else if (photo.cull_reason; as reason) {
                       <span class="text-white/60 text-[10px] truncate" [style.max-width.px]="faceSize()">{{ reason | cullReason }}</span>
                     }
@@ -1330,6 +1361,8 @@ class RunGeneration {
                       </div>
                       @if (photo.path === lbGroup.best_path) {
                         <span class="text-green-400 text-[10px] font-bold">{{ I18N.culling.auto_best | translate }}</span>
+                      } @else if (lbComparison && photo.path === lbComparison.second.path) {
+                        <span class="text-sky-300 text-[10px] font-bold">{{ I18N.culling.pick.second | translate }}</span>
                       } @else if (photo.cull_reason; as reason) {
                         <span class="text-white/60 text-[10px] max-w-[96px] truncate">{{ reason | cullReason }}</span>
                       }
@@ -3319,6 +3352,7 @@ export class BurstCullingComponent implements OnDestroy {
       if (photos.length === group.photos.length) return group;
       if (photos.length < 2) this.addToSetSignal(this.hiddenGroups, this.groupKey(group));
       return { ...group, photos, count: Math.max(photos.length, group.count - (group.photos.length - photos.length)),
+        runner_up_path: null, score_gap: null, selection_confidence: null,
         best_path: photos.some(photo => photo.path === group.best_path) ? group.best_path : (photos[0]?.path ?? '') };
     }));
     this.selectionsMap.update(map => {

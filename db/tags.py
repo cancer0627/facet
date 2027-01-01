@@ -15,6 +15,23 @@ from db.schema import (
 )
 
 
+def sync_photo_tags(conn, records):
+    """Replace only the changed paths, in the same transaction as photos.tags."""
+    rows = list(records)
+    if not rows:
+        return
+    # A nonempty lookup switches the gallery from LIKE to exact matches.
+    # Bootstrap a previously unindexed collection before enabling that switch.
+    if any(tags for _, tags in rows) and not conn.execute("SELECT 1 FROM photo_tags LIMIT 1").fetchone():
+        rows = conn.execute("SELECT path, tags FROM photos WHERE tags IS NOT NULL AND tags != ''")
+    else:
+        conn.executemany("DELETE FROM photo_tags WHERE photo_path=?", [(path,) for path, _ in rows])
+    conn.executemany(
+        "INSERT OR IGNORE INTO photo_tags (photo_path, tag) VALUES (?, ?)",
+        ((path, tag.strip()) for path, tags in rows
+         for tag in (tags or '').split(',') if tag.strip()))
+
+
 def migrate_tags_to_lookup(db_path='photo_scores_pro.db', batch_size=10000):
     """
     (Re)build the photo_tags lookup table from the current tags column.

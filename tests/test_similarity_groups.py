@@ -115,14 +115,12 @@ class TestComputeSimilarityGroups:
         mock_conn = mock.MagicMock()
         # First call: cache check (fetchone) returns None
         # Second call: fetchall returns photos
-        call_count = [0]
-        def execute_side_effect(*args, **kwargs):
+        def execute_side_effect(sql, *args, **kwargs):
             result = mock.MagicMock()
-            call_count[0] += 1
-            if call_count[0] == 1:
+            if 'FROM stats_cache' in sql:
                 # cache check
                 result.fetchone.return_value = None
-            if call_count[0] == 2:
+            if 'FROM photos' in sql:
                 # photo query
                 result.fetchall.return_value = [
                     {"path": "/a.jpg", "clip_embedding": emb_a, "aggregate": 8.0},
@@ -148,13 +146,11 @@ class TestComputeSimilarityGroups:
         emb_b = self._make_embedding_blob([0.7, 0.7])  # cosine sim ~0.707
 
         mock_conn = mock.MagicMock()
-        call_count = [0]
-        def execute_side_effect(*args, **kwargs):
+        def execute_side_effect(sql, *args, **kwargs):
             result = mock.MagicMock()
-            call_count[0] += 1
-            if call_count[0] == 1:
+            if 'FROM stats_cache' in sql:
                 result.fetchone.return_value = None
-            if call_count[0] == 2:
+            if 'FROM photos' in sql:
                 result.fetchall.return_value = [
                     {"path": "/a.jpg", "clip_embedding": emb_a, "aggregate": 8.0},
                     {"path": "/b.jpg", "clip_embedding": emb_b, "aggregate": 7.0},
@@ -173,13 +169,11 @@ class TestComputeSimilarityGroups:
         emb_b = self._make_embedding_blob([0.99, 0.01])
 
         mock_conn = mock.MagicMock()
-        call_count = [0]
-        def execute_side_effect(*args, **kwargs):
+        def execute_side_effect(sql, *args, **kwargs):
             result = mock.MagicMock()
-            call_count[0] += 1
-            if call_count[0] == 1:
+            if 'FROM stats_cache' in sql:
                 result.fetchone.return_value = None
-            if call_count[0] == 2:
+            if 'FROM photos' in sql:
                 result.fetchall.return_value = [
                     {"path": "/a.jpg", "clip_embedding": emb_a, "aggregate": 8.0},
                     {"path": "/b.jpg", "clip_embedding": emb_b, "aggregate": 7.0},
@@ -214,13 +208,11 @@ class TestComputeSimilarityGroups:
         emb_e = self._make_embedding_blob([0.01, 0.99, 0.0])
 
         mock_conn = mock.MagicMock()
-        call_count = [0]
-        def execute_side_effect(*args, **kwargs):
+        def execute_side_effect(sql, *args, **kwargs):
             result = mock.MagicMock()
-            call_count[0] += 1
-            if call_count[0] == 1:
+            if 'FROM stats_cache' in sql:
                 result.fetchone.return_value = None
-            if call_count[0] == 2:
+            if 'FROM photos' in sql:
                 result.fetchall.return_value = [
                     {"path": "/a.jpg", "clip_embedding": emb_a, "aggregate": 5.0},
                     {"path": "/b.jpg", "clip_embedding": emb_b, "aggregate": 6.0},

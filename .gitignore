@@ -29,6 +29,7 @@ pretrained_models/
 aesthetic_predictor_weights.pth
 
 # Test/temp data
+/data/
 photos/
 @eaDir/
 

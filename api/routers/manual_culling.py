@@ -90,7 +90,7 @@ def fetch_manual_groups(conn, user, album_id=None, date_from=None, date_to=None,
         clauses, window_params = time_window_clauses(date_from, date_to)
         scope = ' AND '.join([album_sql, *clauses])
         rows = select_in_chunks(
-            conn, f'SELECT {_culling_photo_columns("photos.path", burst=True)} '
+            conn, f'SELECT {_culling_photo_columns(conn, "photos.path", burst=True)} '
             f'FROM photos WHERE photos.path IN ({{placeholders}}) AND {scope}',
             paths, after=album_params + window_params)
         photos = [dict(r) for r in rows]

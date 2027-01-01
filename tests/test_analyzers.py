@@ -180,28 +180,14 @@ class TestColorHarmony:
 
 
 def _make_eye_landmarks(open_aperture: float):
-    """Build a 106-point landmark array with the left eye opened by ``open_aperture``.
-
-    Eye geometry (horizontal=10, vertical=open_aperture):
-      [outer=35]      [inner=39]
-              [upper=37, upper2=38]
-              [lower=41, lower2=40]
-    """
+    """Use the 106-point lid pairs, with an open right eye."""
     landmarks = np.zeros((106, 2), dtype=np.float32)
-    # Left eye
-    landmarks[35] = (0.0, 0.0)             # outer
-    landmarks[39] = (10.0, 0.0)            # inner
-    landmarks[37] = (3.0, -open_aperture / 2)   # upper
-    landmarks[41] = (3.0, +open_aperture / 2)   # lower
-    landmarks[38] = (7.0, -open_aperture / 2)   # upper2
-    landmarks[40] = (7.0, +open_aperture / 2)   # lower2
-    # Right eye (open, anchor wide so the avg is dominated by left)
-    landmarks[89] = (20.0, 0.0)
-    landmarks[93] = (30.0, 0.0)
-    landmarks[91] = (23.0, -1.5)
-    landmarks[95] = (23.0, +1.5)
-    landmarks[92] = (27.0, -1.5)
-    landmarks[94] = (27.0, +1.5)
+    for start, x, height in [(35, 0, open_aperture), (89, 20, 3.0)]:
+        landmarks[start] = (x, 0)
+        landmarks[start + 4] = (x + 10, 0)
+        for i, dx in [(1, 3), (2, 7)]:
+            landmarks[start + i] = (x + dx, height / 2)
+            landmarks[start + i + 5] = (x + dx, -height / 2)
     return landmarks
 
 

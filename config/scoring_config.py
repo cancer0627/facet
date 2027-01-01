@@ -1541,7 +1541,8 @@ class ScoringConfig:
     def determine_category(self, photo_data: dict, context: str | None = None) -> str:
         """Determine which category a photo belongs to using config-driven filters.
 
-        Evaluates categories in the context's effective order, returns first match.
+        Explicit contexts use their effective order. The default subject policy
+        can rank competing tag matches while retaining non-tag filters.
 
         Args:
             photo_data: Dict with photo metrics. Expected keys:
@@ -1553,11 +1554,51 @@ class ScoringConfig:
         Returns:
             Category name string (e.g., 'portrait', 'default')
         """
-        for name, category_filter in self.resolve_context_order(context):
+        order = self.resolve_context_order(context)
+        policy = self.config.get('subject_priority', {})
+        tags = [t.strip().lower() for t in (photo_data.get('tags') or '').split(',') if t.strip()]
+        # Preserve explicit shooting contexts and custom priority-only configurations.
+        if policy.get('enabled') and tags and (not context or context == DEFAULT_CONTEXT_NAME):
+            return self._subject_category(photo_data, order, tags, policy)
+        for name, category_filter in order:
             if category_filter.matches(photo_data):
                 return name
 
         return self.config.get('viewer', {}).get('default_category', 'default')
+
+    @staticmethod
+    def _subject_category(photo, order, tags, policy):
+        """Rank matching subjects by tag position. Styles remain searchable as tags."""
+        primary, secondary = [], []
+        for name, rule in order:
+            if name == DEFAULT_CATEGORY_NAME or not rule.matches(photo):
+                continue
+            triggers = rule.filters.get('required_tags', [])
+            if not triggers:
+                if name == 'human_others' and (photo.get('face_ratio') or 0) < policy.get('environmental_face_min', 0.002):
+                    secondary.append(name)
+                    continue
+                return name
+            hits = [i for i, t in enumerate(tags) if t in triggers]
+            strong = policy.get('strong_tags', {}).get(name)
+            if strong and not set(strong).intersection(tags):
+                # Generic motion / flower tags need a second indication of the subject.
+                close_up = name == 'macro' and 'flower' in tags[:2] and 'bokeh' in tags
+                if not close_up and (len(set(tags).intersection(triggers)) < 2 or tags[0] not in triggers):
+                    continue
+            if name in policy.get('secondary', []):
+                secondary.append(name)
+                continue
+            # A single low-ranked background tag (sky, water, etc.) is weak evidence.
+            if len(hits) == 1 and hits[0] >= 2 and tags[hits[0]] != name:
+                continue
+            if hits:
+                # A leading topic beats a weak background mention. Multiple related
+                # tags reinforce the choice. Ties retain the configured priority.
+                primary.append((name, sum(1 / (1 + i) for i in hits)))
+        if primary:
+            return max(primary, key=lambda item: item[1])[0]
+        return secondary[0] if secondary else DEFAULT_CATEGORY_NAME
 
     def validate_schema(self):
         """Validate config structure against config/scoring_config.schema.json.

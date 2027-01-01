@@ -13,7 +13,11 @@ export class ThumbnailUrlPipe implements PipeTransform {
 export class ImageUrlPipe implements PipeTransform {
   transform(path: string, fallbackThumbnail = false): string {
     const params = new URLSearchParams({ path });
-    if (fallbackThumbnail) params.set('fallback', 'thumbnail');
+    if (fallbackThumbnail) {
+      params.set('fallback', 'thumbnail');
+      // Bypass URLs that may still have a fallback thumbnail cached for a year.
+      params.set('v', '2');
+    }
     return `/image?${params}`;
   }
 }

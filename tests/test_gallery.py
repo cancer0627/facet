@@ -182,6 +182,27 @@ class TestGalleryPhotos:
         assert data["photos"] == []
         assert data["total"] == 0
 
+    def test_edit_potential_range_sort_and_nulls(self, tmp_path):
+        db_path = str(tmp_path / "potential.db")
+        _make_db(db_path, [
+            _photo(f"/{i}.jpg", "2024:01:01 10:00:00", potential_score=value)
+            for i, value in enumerate([None, 6.25, 3.5, 7.8, 2])
+        ])
+        app = _create_app_no_auth()
+        with (
+            mock.patch("api.routers.gallery.get_db", _conn_factory(db_path)),
+            mock.patch("api.routers.gallery.get_async_db", _async_conn_factory(db_path)),
+            mock.patch("api.routers.gallery.VIEWER_CONFIG", _VIEWER_CONFIG),
+            mock.patch("api.db_helpers._existing_columns_cache", _existing_columns(db_path)),
+            mock.patch.dict("api.config._count_cache", {}, clear=True),
+        ):
+            client = TestClient(app)
+            url = "/api/photos?page=1&sort=potential_score&sort_direction="
+            asc = client.get(url + "ASC").json()["photos"]
+            desc = client.get(url + "DESC&min_potential=3.5&max_potential=6.25").json()["photos"]
+        assert [p["potential_score"] for p in asc] == [2, 3.5, 6.25, 7.8, None]
+        assert [p["potential_score"] for p in desc] == [6.25, 3.5]
+
     def test_sort_by_aesthetic_desc(self, tmp_path):
         db_path = str(tmp_path / "test.db")
         _make_db(db_path, [

@@ -304,7 +304,7 @@
       "name": "group_portrait",
       "priority": 35,
       "filters": {
-        "face_ratio_min": 0.05,
+        "face_ratio_min": 0.0015,
         "has_face": true,
         "is_group_portrait": true
       },
@@ -2546,7 +2546,9 @@
     "weight_aggregate": 0.4,
     "weight_aesthetic": 0.25,
     "weight_sharpness": 0.2,
-    "weight_blink": 0.15
+    "weight_blink": 0.15,
+    "weight_eyes": 0.12,
+    "weight_expression": 0.15
   },
   "auto_cull": {
     "default_strictness": 50,
@@ -3395,8 +3397,8 @@
   "face_detection": {
     "min_confidence_percent": 65,
     "min_face_size": 20,
-    "blink_ear_threshold": 0.28,
-    "min_faces_for_group": 4,
+    "blink_ear_threshold": 0.10,
+    "min_faces_for_group": 2,
     "eyes_closed_max": 4.0,
     "poor_expression_min": 4.0,
     "blendshapes": {
@@ -3406,6 +3408,16 @@
   },
   "monochrome_detection": {
     "saturation_threshold_percent": 5
+  },
+  "subject_priority": {
+    "enabled": true,
+    "environmental_face_min": 0.002,
+    "secondary": ["dramatic", "cinematic", "minimalist", "vintage", "travel", "aerial", "golden_hour", "blue_hour", "weather"],
+    "strong_tags": {
+      "macro": ["macro", "insect", "butterfly", "texture_macro"],
+      "sports": ["sports", "athlete", "action_sport", "competition", "dance"],
+      "architecture": ["architecture", "building", "interior", "modern_arch", "bridge"]
+    }
   },
   "tagging": {
     "enabled": true,
@@ -3452,6 +3464,10 @@
         {
           "column": "aggregate",
           "label": "Aggregate Score"
+        },
+        {
+          "column": "potential_score",
+          "label": "Editing Potential"
         },
         {
           "column": "vcg_submission_score",

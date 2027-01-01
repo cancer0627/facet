@@ -44,6 +44,7 @@ PHOTOS_COLUMNS = [
     ('image_aspect', 'REAL'),
 
     # Score columns
+    ('potential_score', 'REAL CHECK (potential_score BETWEEN 0 AND 10)'),
     ('aesthetic', 'REAL'),
     ('face_count', 'INTEGER DEFAULT 0 CHECK (face_count >= 0)'),
     ('face_quality', 'REAL'),
@@ -336,6 +337,7 @@ INDEXES = [
     ('idx_aggregate', 'photos', 'aggregate DESC'),
     ('idx_camera_model', 'photos', 'camera_model'),
     ('idx_lens_model', 'photos', 'lens_model'),
+    ('idx_potential_score', 'photos', 'potential_score DESC, path ASC'),
     ('idx_face_count', 'photos', 'face_count'),
     ('idx_face_ratio', 'photos', 'face_ratio'),
     ('idx_is_monochrome', 'photos', 'is_monochrome'),

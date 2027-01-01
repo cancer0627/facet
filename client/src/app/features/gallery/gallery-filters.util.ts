@@ -46,6 +46,8 @@ export interface GalleryFilters {
   max_sharpness: string;
   min_exposure: string;
   max_exposure: string;
+  min_potential: string;
+  max_potential: string;
   min_color: string;
   max_color: string;
   min_contrast: string;
@@ -251,6 +253,7 @@ export const RANGE_AND_SELECT_KEYS: (keyof GalleryFilters)[] = [
   'min_quality_score', 'max_quality_score', 'min_topiq', 'max_topiq',
   'min_face_quality', 'max_face_quality', 'min_composition', 'max_composition',
   'min_sharpness', 'max_sharpness', 'min_exposure', 'max_exposure',
+  'min_potential', 'max_potential',
   'min_color', 'max_color', 'min_contrast', 'max_contrast',
   'min_noise', 'max_noise', 'min_dynamic_range', 'max_dynamic_range',
   'min_saturation', 'max_saturation', 'min_luminance', 'max_luminance',
@@ -298,6 +301,8 @@ export const DEFAULT_FILTERS: GalleryFilters = {
   max_sharpness: '',
   min_exposure: '',
   max_exposure: '',
+  min_potential: '',
+  max_potential: '',
   min_color: '',
   max_color: '',
   min_contrast: '',

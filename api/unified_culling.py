@@ -14,10 +14,11 @@ def is_unified(conn):
 
 
 def fetch_groups(conn, user, group_by='all', exclude_rejected=True, album_id=None, date_from=None, date_to=None):
+    from api.config import server_scoring_config
     from api.routers.burst_culling import _culling_photo_columns, _format_group, _get_rejected_paths
     uid = user.user_id if user else None
     vis, params = get_visibility_clause(uid)
-    rows = conn.execute(f'SELECT {_culling_photo_columns("photos.path", burst=True)}, '
+    rows = conn.execute(f'SELECT {_culling_photo_columns(conn, "photos.path", burst=True, for_group=True)}, '
                         f'group_id,group_type,group_source,burst_reviewed,similarity_reviewed '
                         f'FROM photos WHERE group_id IS NOT NULL AND {vis}', params).fetchall()
     members = defaultdict(list)
@@ -30,6 +31,7 @@ def fetch_groups(conn, user, group_by='all', exclude_rejected=True, album_id=Non
     scoped = {r[0] for r in conn.execute(f'SELECT path FROM photos WHERE {scope}',album_params+window_params)}
     rejected = _get_rejected_paths(conn,uid) if exclude_rejected else set()
     result = []
+    config = server_scoring_config()
     if group_by == 'scene':
         group_by = 'all'
     if group_by == 'manual':
@@ -45,7 +47,8 @@ def fetch_groups(conn, user, group_by='all', exclude_rejected=True, album_id=Non
         shown = [p for p in photos if p['path'] not in rejected and not p[review]]
         if len(shown) < 2:
             continue
-        group = _format_group(shown,gid)
+        group = _format_group(shown, gid, config=config,
+                              near_duplicate=kind in ('burst', 'similar', 'manual_similar'))
         group.update(group_id=gid,type=kind,reason=kind,member_paths=sorted(paths),
                      group_source=photos[0]['group_source'])
         result.append(group)

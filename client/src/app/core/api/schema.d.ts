@@ -5704,6 +5704,58 @@ export interface components {
              */
             options?: components["schemas"]["DownloadOption"][];
         };
+        /** EditAdjustment */
+        EditAdjustment: {
+            /**
+             * Control
+             * @enum {string}
+             */
+            control: "exposure" | "highlights" | "shadows" | "contrast" | "vibrance" | "noise_reduction";
+            /** Metric */
+            metric: string;
+            /** Observed */
+            observed: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "low_light" | "high_light" | "bright_areas" | "dark_areas" | "flat" | "muted" | "noise";
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "EV" | "points";
+            /** Value */
+            value: number;
+        };
+        /** EditPlan */
+        EditPlan: {
+            /** Adjustments */
+            adjustments: components["schemas"]["EditAdjustment"][];
+            potential?: components["schemas"]["EditPotential"] | null;
+            /**
+             * Profile
+             * @constant
+             */
+            profile: "facet-preview-v1";
+            /** Warnings */
+            warnings: ("check_highlights" | "check_shadows")[];
+        };
+        /** EditPotential */
+        EditPotential: {
+            /**
+             * Focus
+             * @enum {string}
+             */
+            focus: "try_exposure" | "try_contrast" | "try_denoise" | "keep_mood" | "review_detail";
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "high" | "medium" | "low";
+            /** Score */
+            score: number;
+        };
         /** EditionLoginRequest */
         EditionLoginRequest: {
             /** Password */
@@ -6173,6 +6225,7 @@ export interface components {
              * @default []
              */
             distortions?: string[];
+            edit_plan?: components["schemas"]["EditPlan"] | null;
             /**
              * Penalties
              * @default {}
@@ -6916,6 +6969,8 @@ export interface components {
             persons?: components["schemas"]["PhotoPerson"][];
             /** Phash */
             phash?: string | null;
+            /** Potential Score */
+            potential_score?: number | null;
             /** Power Point Score */
             power_point_score?: number | null;
             /** Qrealign Score */

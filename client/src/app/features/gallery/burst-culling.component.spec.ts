@@ -89,6 +89,29 @@ describe('BurstCullingComponent', () => {
     component.ngOnDestroy();
   });
 
+  it('shows the comparison and opens the actual runner-up without changing the selection', async () => {
+    const first = mockCullingGroupsResponse.groups[0];
+    const second = { ...first.photos[1], cull_reason: { key: 'soft', value: null }, burst_score: 8.91 };
+    mockApi.get.mockReturnValue(of({ ...mockCullingGroupsResponse, groups: [{
+      ...first, photos: [first.photos[0], first.photos[2], second],
+      runner_up_path: second.path, score_gap: 0.09, selection_confidence: 'review',
+    }] }));
+    const fixture = TestBed.createComponent(BurstCullingComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const view = fixture.componentInstance;
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.textContent).toContain('culling.pick.review');
+    expect(root.textContent).toContain('culling.pick.sharpness');
+    expect(root.textContent).toContain('0.09');
+    const open = vi.spyOn(view as any, 'openLightbox').mockImplementation(() => {});
+    const button = Array.from(root.querySelectorAll('button')).find(b => b.textContent?.includes(second.filename));
+    button!.click();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ group_id: 1 }), 2);
+    expect(view['selectionsMap']().get(1)).toEqual(new Set([first.best_path]));
+  });
+
   describe('dissolve culling groups', () => {
     beforeEach(async () => {
       vi.useFakeTimers();

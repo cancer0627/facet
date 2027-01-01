@@ -33,7 +33,10 @@ from api.db_helpers import (
 )
 from api.similarity_groups import compute_similarity_groups
 from api.routers.scenes import compute_scenes, apply_scene_cull, SceneConfirmBody
-from processing.burst_score import burst_weights_from_config, compute_burst_score
+from processing.burst_score import (
+    GROUP_AGGREGATE_COLUMNS, burst_weights_from_config, compute_burst_score,
+    rank_individual_photos, rank_photos, ranking_key, recommendation, score_columns,
+)
 from utils.date_utils import parse_date
 from db.sequence_overrides import (
     clear_sequence_overrides, existing_group_key, set_sequence_overrides,
@@ -63,13 +66,12 @@ def _rejected_clause(user_id):
 
 
 _CULLING_PHOTO_COLS = (
-    'filename', 'date_taken', 'aggregate', 'aesthetic', 'tech_sharpness', 'is_blink',
-    'eyes_open_score', 'expression_score', 'face_count', 'category',
+    'filename', 'date_taken',
     'sequence_kind', 'sequence_ev_offset',
 )
 
 
-def _culling_photo_columns(path_expr='path', burst=False, sequence_group=False):
+def _culling_photo_columns(conn, path_expr='path', burst=False, sequence_group=False, *, for_group=False):
     """The per-photo columns a culling feed selects, as one SELECT list.
 
     Stated once rather than in each feed's own copy: the burst, similar and
@@ -78,7 +80,7 @@ def _culling_photo_columns(path_expr='path', burst=False, sequence_group=False):
     written by copying the previous one. Rows are read by name throughout, so
     the extra columns go on the end rather than in a particular position.
     """
-    cols = [path_expr, *_CULLING_PHOTO_COLS, SEQUENCE_OVERRIDE_SELECT,
+    cols = [path_expr, score_columns(conn, for_group=for_group), *_CULLING_PHOTO_COLS, SEQUENCE_OVERRIDE_SELECT,
             SEQUENCE_OVERRIDE_PENDING_SELECT]
     if burst:
         cols += ['is_burst_lead', 'burst_group_id']
@@ -151,13 +153,7 @@ class AutoCullBody(BaseModel):
 # --- Helpers ---
 
 def _get_burst_weights():
-    """Read burst_scoring weights from scoring_config.json.
-
-    Returns (aggregate, aesthetic, sharpness, blink, eyes, expression). The eyes
-    and expression weights default to 0 so behavior is unchanged unless they are
-    configured; when a photo has faces, they let open-eyes / composed-expression
-    frames win near-ties within a burst.
-    """
+    """Use the same configuration as scan-time lead selection."""
     from api.config import _FULL_CONFIG
     return burst_weights_from_config(_FULL_CONFIG.get('burst_scoring', {}))
 
@@ -209,7 +205,7 @@ def _keeper_photo_cols(conn):
     """
     global _keeper_photo_cols_cache
     if _keeper_photo_cols_cache is None:
-        names = [r[1] for r in conn.execute("PRAGMA table_info(photos)")]
+        names = [r[1] for r in conn.execute("PRAGMA table_xinfo(photos)")]
         _keeper_photo_cols_cache = ', '.join(
             f"photos.{n}" for n in names if n not in _KEEPER_SKIP_COLS)
     return _keeper_photo_cols_cache
@@ -391,8 +387,8 @@ def _compute_cull_reason(photo, best):
         return {'key': 'lower_aesthetic', 'value': None}
 
     # 5. Catch-all: lower overall score.
-    agg = photo.get('aggregate')
-    best_agg = best.get('aggregate') if best else None
+    agg = photo.get('culling_aggregate', photo.get('aggregate'))
+    best_agg = best.get('culling_aggregate', best.get('aggregate')) if best else None
     if agg is not None and best_agg is not None and (best_agg - agg) >= _CULL_AGGREGATE_DELTA:
         return {'key': 'lower_overall', 'value': None}
 
@@ -400,12 +396,7 @@ def _compute_cull_reason(photo, best):
 
 
 def _dominant_category(photos, best_path):
-    """Representative content category for a group.
-
-    Burst/similar groups are near-duplicates, so the keeper (best_path) defines
-    the category; falls back to the most common category when the keeper has none.
-    Returns None when no photo carries a category.
-    """
+    """Display category for groups scored with independent photo categories."""
     by_path = {p.get('path'): p.get('category') for p in photos}
     keeper = by_path.get(best_path)
     if keeper:
@@ -416,10 +407,17 @@ def _dominant_category(photos, best_path):
     return Counter(present).most_common(1)[0][0]
 
 
-def _format_group(photos, burst_group_id):
+def _format_group(photos, burst_group_id, *, config=None, near_duplicate=True):
     """Format a burst group for the API response."""
+    from api.config import server_scoring_config
+    weights = _get_burst_weights()
+    if near_duplicate:
+        ranked = rank_photos(photos, weights, config=config if config is not None else server_scoring_config())
+    else:
+        ranked = rank_individual_photos(photos, weights)
+    best = ranked[0] if ranked else {}
     scored = []
-    for p in photos:
+    for p in ranked:
         scored.append({
             'path': p['path'],
             'filename': p['filename'],
@@ -432,24 +430,21 @@ def _format_group(photos, burst_group_id):
             'face_count': p.get('face_count') or 0,
             'is_burst_lead': p.get('is_burst_lead') or 0,
             'date_taken': p.get('date_taken'),
-            'burst_score': round(_compute_burst_score(p), 2),
+            'burst_score': p['burst_score'],
             'sequence_kind': p.get('sequence_kind'),
             'sequence_ev_offset': p.get('sequence_ev_offset'),
+            'cull_reason': _compute_cull_reason(p, best),
         })
 
-    scored.sort(key=lambda x: x['burst_score'], reverse=True)
-    best_path = scored[0]['path'] if scored else None
-
-    best = scored[0] if scored else None
-    for p in scored:
-        p['cull_reason'] = _compute_cull_reason(p, best)
-
+    best_path = best.get('path')
     return {
         'burst_id': burst_group_id,
+        **recommendation(ranked),
         'photos': scored,
         'best_path': best_path,
         'count': len(scored),
-        'category': _dominant_category(photos, best_path),
+        'category': best.get('scoring_category') or _dominant_category(photos, best_path),
+        'category_conflict': best.get('category_conflict', False),
         'sequence_kind': _group_sequence_kind(scored),
     }
 
@@ -525,11 +520,13 @@ def _query_burst_groups(conn, vis_sql, vis_params, page=None, per_page=None, exc
     gid_list = [row['burst_group_id'] for row in group_ids]
     formatted = []
     if gid_list:
+        from api.config import server_scoring_config
+        config = server_scoring_config()
         placeholders = ','.join('?' * len(gid_list))
         if exclude_rejected:
             from_clause, from_params, is_rejected_col = _rejected_clause(user_id)
             all_photos = conn.execute(
-                f"""SELECT {_culling_photo_columns('photos.path', burst=True)}
+                f"""SELECT {_culling_photo_columns(conn, 'photos.path', burst=True, for_group=True)}
                     FROM {from_clause}
                     WHERE burst_group_id IN ({placeholders}) AND {vis_sql}
                       AND {is_rejected_col} = 0{member_sql}
@@ -538,7 +535,7 @@ def _query_burst_groups(conn, vis_sql, vis_params, page=None, per_page=None, exc
             ).fetchall()
         else:
             all_photos = conn.execute(
-                f"""SELECT {_culling_photo_columns(burst=True)}
+                f"""SELECT {_culling_photo_columns(conn, burst=True, for_group=True)}
                     FROM photos
                     WHERE burst_group_id IN ({placeholders}) AND {vis_sql}{member_sql}
                     ORDER BY burst_group_id, date_taken""",
@@ -548,7 +545,7 @@ def _query_burst_groups(conn, vis_sql, vis_params, page=None, per_page=None, exc
         for gid, group_photos in groupby(all_photos, key=lambda p: p['burst_group_id']):
             photos_list = [dict(p) for p in group_photos]
             if len(photos_list) >= 2:
-                formatted.append(_format_group(photos_list, gid))
+                formatted.append(_format_group(photos_list, gid, config=config))
 
     return formatted, total_groups, total_pages
 
@@ -746,10 +743,14 @@ def get_similar_groups(
             formatted = []
             for group_idx, group in enumerate(page_groups):
                 photo_list = photos_by_group.get(group_idx, [])
+                best = photo_list[0] if photo_list else {}
                 formatted.append({
                     'burst_id': offset + group_idx,
                     'photos': photo_list,
-                    'best_path': group['best_path'],
+                    'best_path': best.get('path'),
+                    'category': best.get('scoring_category'),
+                    'category_conflict': best.get('category_conflict', False),
+                    **recommendation(photo_list),
                     'count': group['count'],
                 })
 
@@ -850,11 +851,13 @@ def _enrich_burst_group(group):
     return {
         'group_id': group['burst_id'],
         'type': 'burst',
+        **{key: group[key] for key in ('runner_up_path', 'score_gap', 'selection_confidence') if key in group},
         'reason': reason,
         'photos': group['photos'],
         'best_path': group['best_path'],
         'count': group['count'],
         'category': group.get('category'),
+        'category_conflict': group.get('category_conflict', False),
         'sequence_kind': group.get('sequence_kind'),
         'time_delta_seconds': time_delta_seconds,
     }
@@ -904,7 +907,8 @@ def _fetch_unreviewed_burst_groups(conn, vis_sql, vis_params, page=None, per_pag
     return [_enrich_burst_group(g) for g in groups]
 
 
-def _fetch_similar_group_photos(conn, groups, vis_sql="1=1", vis_params=None, max_per_group=20, exclude_rejected=False, user_id=None):
+def _fetch_similar_group_photos(conn, groups, vis_sql="1=1", vis_params=None, max_per_group=20,
+                               exclude_rejected=False, user_id=None, *, near_duplicate=True):
     """Batch-fetch photos for multiple similar groups in a single query.
 
     Returns a dict mapping group index to list of photo dicts.
@@ -924,7 +928,7 @@ def _fetch_similar_group_photos(conn, groups, vis_sql="1=1", vis_params=None, ma
     if exclude_rejected:
         from_clause, from_params, is_rejected_col = _rejected_clause(user_id)
         rows = conn.execute(
-            f"""SELECT {_culling_photo_columns('photos.path')}
+            f"""SELECT {_culling_photo_columns(conn, 'photos.path', for_group=near_duplicate)}
                 FROM {from_clause}
                 WHERE photos.path IN ({placeholders}) AND {vis_sql}
                   AND {is_rejected_col} = 0""",
@@ -932,7 +936,7 @@ def _fetch_similar_group_photos(conn, groups, vis_sql="1=1", vis_params=None, ma
         ).fetchall()
     else:
         rows = conn.execute(
-            f"""SELECT {_culling_photo_columns()}
+            f"""SELECT {_culling_photo_columns(conn, for_group=near_duplicate)}
                 FROM photos
                 WHERE path IN ({placeholders}) AND {vis_sql}""",
             unique_paths + vis_params,
@@ -941,21 +945,27 @@ def _fetch_similar_group_photos(conn, groups, vis_sql="1=1", vis_params=None, ma
     # Index by path for O(1) lookup
     photo_by_path = {r['path']: dict(r) for r in rows}
 
+    from api.config import server_scoring_config
+    config = server_scoring_config() if near_duplicate else None
+    weights = _get_burst_weights()
     result = {}
     for idx, group in enumerate(groups):
         photos = []
         for p in group['paths']:
             if p in photo_by_path:
                 photos.append(dict(photo_by_path[p]))
-        # Sort by aggregate DESC and limit
-        photos.sort(key=lambda x: x.get('aggregate') or 0, reverse=True)
-        photos = photos[:max_per_group]
+        ranked = (rank_photos(photos, weights, config=config) if near_duplicate
+                  else rank_individual_photos(photos, weights))
+        photos = ranked[:max_per_group]
         best = photos[0] if photos else None
         for pd in photos:
+            pd['cull_reason'] = _compute_cull_reason(pd, best)
             pd['is_blink'] = pd.get('is_blink') or 0
             pd['is_burst_lead'] = 0
-            pd['burst_score'] = round(_compute_burst_score(pd), 2)
-            pd['cull_reason'] = _compute_cull_reason(pd, best)
+        for pd in photos:
+            pd.pop('culling_aggregate', None)
+            for column in GROUP_AGGREGATE_COLUMNS:
+                pd.pop(column, None)
         result[idx] = photos
     return result
 
@@ -983,7 +993,7 @@ def _fetch_scene_groups(conn, user_id=None, album_id=None, date_from=None, date_
         conn,
         [{'paths': [p['path'] for p in s['photos']]} for s in scenes],
         vis_sql, vis_params, max_per_group=max_per_group,
-        exclude_rejected=exclude_rejected, user_id=user_id,
+        exclude_rejected=exclude_rejected, user_id=user_id, near_duplicate=False,
     )
     groups = []
     for idx, scene in enumerate(scenes):
@@ -1027,8 +1037,7 @@ def _filter_similar_groups(conn, all_groups, user_id):
     best_path may still point to a rejected path after this filter; the
     rejected photo is excluded from the visible photo list downstream by
     _fetch_similar_group_photos (exclude_rejected=True), and
-    _fetch_unreviewed_similar_groups then falls back to the aggregate-top
-    of the visible set.
+    _fetch_unreviewed_similar_groups selects the highest-ranked visible frame.
     """
     rejected_paths = _get_rejected_paths(conn, user_id)
     if not rejected_paths:
@@ -1103,21 +1112,19 @@ def _fetch_unreviewed_similar_groups(conn, threshold, vis_sql, vis_params, seed,
     results = []
     for group_idx, group in enumerate(page_groups):
         photo_list = photos_by_group.get(group_idx, [])
-        best_path = group['best_path']
-        # When page_groups are pre-sliced by the caller, _filter_similar_groups
-        # already fixed best_path. But _fetch_similar_group_photos may have
-        # further filtered photos (e.g. visibility), so a final check is needed.
-        if photo_list and best_path not in {p['path'] for p in photo_list}:
-            best_path = photo_list[0]['path']
+        best = photo_list[0] if photo_list else {}
+        best_path = best.get('path')
 
         results.append({
             'group_id': group.get('group_id', offset + group_idx),
             'type': 'similar',
+            **recommendation(photo_list),
             'reason': reason,
             'photos': photo_list,
             'best_path': best_path,
             'count': group['count'],
-            'category': _dominant_category(photo_list, best_path),
+            'category': best.get('scoring_category') or _dominant_category(photo_list, best_path),
+            'category_conflict': best.get('category_conflict', False),
             'sequence_kind': _group_sequence_kind(photo_list),
             'similarity_percent': sim_pct,
         })
@@ -1913,7 +1920,7 @@ def _auto_keep_split(photos, strictness, min_keep):
     the single best, strictness 0 keeps everything within 5.0). The keep set is
     then floored at ``min_keep`` photos by rank.
     """
-    ranked = sorted(photos, key=lambda p: (-(p.get('burst_score') or 0), p.get('path') or ''))
+    ranked = sorted(photos, key=ranking_key)
     margin = (100 - strictness) / 100 * 5
     best_score = ranked[0].get('burst_score') or 0
     keep_count = 1
@@ -1982,7 +1989,7 @@ def _fetch_bracket_groups(conn, user_id, vis_sql, vis_params, album_id=None,
                     AND shadow_clipped = 0 AND highlight_clipped = 0)"""
         redundant_params = [BRACKET_KIND]
     rows = conn.execute(
-        f"""SELECT {_culling_photo_columns('photos.path', burst=True, sequence_group=True)}
+        f"""SELECT {_culling_photo_columns(conn, 'photos.path', burst=True, sequence_group=True)}
             FROM {from_clause}
             WHERE sequence_kind = ? AND {vis_sql}{reject_sql}{scope_sql}{redundant_sql}
             ORDER BY sequence_group_id, ABS(sequence_ev_offset), photos.path""",
@@ -2024,7 +2031,7 @@ def _fetch_panorama_groups(conn, user_id, kind, vis_sql, vis_params, album_id=No
     from_clause, from_params, scope_sql, scope_params, reject_sql = _sequence_scope(
         user_id, album_id, date_from, date_to, exclude_rejected)
     rows = conn.execute(
-        f"""SELECT {_culling_photo_columns('photos.path', burst=True, sequence_group=True)}
+        f"""SELECT {_culling_photo_columns(conn, 'photos.path', burst=True, sequence_group=True)}
             FROM {from_clause}
             WHERE sequence_kind = ? AND {vis_sql}{reject_sql}{scope_sql}
             ORDER BY sequence_group_id, photos.date_taken, photos.path""",

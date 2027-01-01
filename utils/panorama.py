@@ -629,8 +629,8 @@ def detect_panoramas(db_path, config_path=None, incremental=False, label_snapsho
     from config import ScoringConfig
 
     settings = dict(DEFAULTS)
-    settings.update(
-        ScoringConfig(config_path, validate=False).get_panorama_detection_settings())
+    config = ScoringConfig(config_path, validate=False)
+    settings.update(config.get_panorama_detection_settings())
     if not force and not settings.get('enabled', True):
         logger.info("Panorama detection disabled in config.")
         return None
@@ -667,7 +667,7 @@ def detect_panoramas(db_path, config_path=None, incremental=False, label_snapsho
         from db.photo_groups import assign_auto_groups, rebuild_similar_groups
         assign_auto_groups(conn,[{'kind':segment['kind'],'paths':segment['paths'],
                                   'lead':segment['paths'][len(segment['paths'])//2]} for segment in found],KINDS)
-        rebuild_similar_groups(conn)
+        rebuild_similar_groups(conn, config=config)
         # The labels now reflect every stored correction, so none of them is
         # waiting on a run any more. Stamped rather than deleted: the row is what
         # keeps the correction applied on later passes, and it is only its

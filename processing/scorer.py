@@ -23,6 +23,8 @@ import re as _re
 from pathlib import Path
 from int_affinity import storable_int
 from utils.photo_scope import photo_scope_sql
+from db.tags import sync_photo_tags
+from processing.edit_potential import potential_score, refresh_potential
 from db import init_database, get_connection
 from db.render_version import DISPLAY_RENDER_VERSION
 from db.schema import FACES_UPSERT_SQL, face_upsert_row
@@ -608,6 +610,90 @@ def build_metric_vector(m, cfg, category, weights=None, penalties=None):
             result['deqa'] = safe_float(m.get('deqa_score'), 5.0)
 
     return result
+
+
+def score_aggregate_for_category(m, cfg, category):
+    """Compute the library aggregate for an explicit scoring category."""
+    scoring_limits = cfg.get_scoring_limits() if cfg else {}
+    score_min = scoring_limits.get('score_min', 0.0)
+    score_max = scoring_limits.get('score_max', 10.0)
+
+    # Blink penalty multiplier (stored as percentage)
+    blink_penalty = (cfg.get_threshold('blink_penalty_percent') or 50) / 100 if cfg else 0.5
+
+    # Get exposure settings for clipping penalty
+    exposure_settings = cfg.get_exposure_settings() if cfg else {}
+
+    # Calculate clipping penalty if clipping data available
+    clipping_penalty = 0
+    if exposure_settings.get('silhouette_detection', True):
+        is_silhouette = m.get('is_silhouette', 0)
+    else:
+        is_silhouette = False
+
+    if not is_silhouette:
+        shadow_clipped = m.get('shadow_clipped') or 0
+        highlight_clipped = m.get('highlight_clipped') or 0
+        if shadow_clipped or highlight_clipped:
+            clipping_penalty = (shadow_clipped * 0.5) + (highlight_clipped * 1.0)
+
+    # Calculate penalties from extracted helper
+    penalties = _calculate_scoring_penalties(m, cfg)
+    noise_penalty = penalties['noise_penalty']
+    bimodality_penalty = penalties['bimodality_penalty']
+    oversaturation_penalty = penalties['oversaturation_penalty']
+
+    w = cfg.get_weights(category) if cfg else {}
+
+    # =================================================================
+    # DATA-DRIVEN SCORING: weighted sum over the shared metric vector
+    # (same feature space used by the weight optimizer for training)
+    # =================================================================
+    metric_values = build_metric_vector(m, cfg, category, weights=w, penalties=penalties)
+
+    # Get category flags from config (with sensible defaults)
+    # Face categories get blink penalty by default
+    face_categories = ('portrait', 'portrait_bw', 'group_portrait')
+    apply_blink_penalty = w.get('_apply_blink_penalty', category in face_categories)
+
+    # Silhouette skips clipping penalty by default
+    skip_clipping_penalty = w.get('_skip_clipping_penalty', category == 'silhouette')
+
+    # Noise tolerance multiplier (1.0 = full penalty, 0.0 = no penalty)
+    noise_tolerance = w.get('noise_tolerance_multiplier', 1.0)
+
+    # Clipping penalty multiplier (default category gets 1.5x by default)
+    default_categories = ('default',)
+    clipping_multiplier = w.get('_clipping_multiplier', 1.5 if category in default_categories else 1.0)
+
+    # Skip oversaturation penalty for certain categories
+    skip_oversaturation = w.get('_skip_oversaturation_penalty', category in ('night', 'astro', 'concert'))
+
+    # Calculate weighted sum from config (all metrics share the 0-10 range)
+    score = 0.0
+    for metric_name, metric_value in metric_values.items():
+        weight = w.get(metric_name, 0.0)
+        if weight > 0:
+            score += max(0.0, min(10.0, metric_value)) * weight
+
+    # Apply blink penalty (multiplier on the whole score)
+    if apply_blink_penalty and m.get('is_blink'):
+        score *= blink_penalty
+
+    # Add bonus
+    score += w.get('bonus', 0.0)
+
+    # Apply penalties
+    if not skip_clipping_penalty:
+        score -= clipping_penalty * clipping_multiplier
+
+    score -= noise_penalty * noise_tolerance
+    score -= bimodality_penalty
+
+    if not skip_oversaturation:
+        score -= oversaturation_penalty
+
+    return min(score_max, max(score_min, score))
 
 
 def build_scoring_metrics(
@@ -1214,89 +1300,8 @@ class Facet:
         """
         cfg = config or self.config if hasattr(self, 'config') else None
 
-        # Get scoring limits from config
-        scoring_limits = cfg.get_scoring_limits() if cfg else {}
-        score_min = scoring_limits.get('score_min', 0.0)
-        score_max = scoring_limits.get('score_max', 10.0)
-
-        # Blink penalty multiplier (stored as percentage)
-        blink_penalty = (cfg.get_threshold('blink_penalty_percent') or 50) / 100 if cfg else 0.5
-
-        # Get exposure settings for clipping penalty
-        exposure_settings = cfg.get_exposure_settings() if cfg else {}
-
-        # Calculate clipping penalty if clipping data available
-        clipping_penalty = 0
-        if exposure_settings.get('silhouette_detection', True):
-            is_silhouette = m.get('is_silhouette', 0)
-        else:
-            is_silhouette = False
-
-        if not is_silhouette:
-            shadow_clipped = m.get('shadow_clipped', 0)
-            highlight_clipped = m.get('highlight_clipped', 0)
-            if shadow_clipped or highlight_clipped:
-                clipping_penalty = (shadow_clipped * 0.5) + (highlight_clipped * 1.0)
-
-        # Calculate penalties from extracted helper
-        penalties = _calculate_scoring_penalties(m, cfg)
-        noise_penalty = penalties['noise_penalty']
-        bimodality_penalty = penalties['bimodality_penalty']
-        oversaturation_penalty = penalties['oversaturation_penalty']
-
-        # Determine photo category and load weights
         category = self._determine_photo_category(m, cfg)
-        w = cfg.get_weights(category) if cfg else {}
-
-        # =================================================================
-        # DATA-DRIVEN SCORING: weighted sum over the shared metric vector
-        # (same feature space used by the weight optimizer for training)
-        # =================================================================
-        metric_values = build_metric_vector(m, cfg, category, weights=w, penalties=penalties)
-
-        # Get category flags from config (with sensible defaults)
-        # Face categories get blink penalty by default
-        face_categories = ('portrait', 'portrait_bw', 'group_portrait')
-        apply_blink_penalty = w.get('_apply_blink_penalty', category in face_categories)
-
-        # Silhouette skips clipping penalty by default
-        skip_clipping_penalty = w.get('_skip_clipping_penalty', category == 'silhouette')
-
-        # Noise tolerance multiplier (1.0 = full penalty, 0.0 = no penalty)
-        noise_tolerance = w.get('noise_tolerance_multiplier', 1.0)
-
-        # Clipping penalty multiplier (default category gets 1.5x by default)
-        default_categories = ('default',)
-        clipping_multiplier = w.get('_clipping_multiplier', 1.5 if category in default_categories else 1.0)
-
-        # Skip oversaturation penalty for certain categories
-        skip_oversaturation = w.get('_skip_oversaturation_penalty', category in ('night', 'astro', 'concert'))
-
-        # Calculate weighted sum from config (all metrics share the 0-10 range)
-        score = 0.0
-        for metric_name, metric_value in metric_values.items():
-            weight = w.get(metric_name, 0.0)
-            if weight > 0:
-                score += max(0.0, min(10.0, metric_value)) * weight
-
-        # Apply blink penalty (multiplier on the whole score)
-        if apply_blink_penalty and m.get('is_blink'):
-            score *= blink_penalty
-
-        # Add bonus
-        score += w.get('bonus', 0.0)
-
-        # Apply penalties
-        if not skip_clipping_penalty:
-            score -= clipping_penalty * clipping_multiplier
-
-        score -= noise_penalty * noise_tolerance
-        score -= bimodality_penalty
-
-        if not skip_oversaturation:
-            score -= oversaturation_penalty
-
-        return min(score_max, max(score_min, score)), category
+        return score_aggregate_for_category(m, cfg, category), category
 
     def score_photo_from_pil(self, pil_img, img_cv, original_path, cache=None):
         """
@@ -1571,6 +1576,7 @@ class Facet:
                 'aesthetic_iaa', 'face_quality_iqa', 'liqe_score',
                 'qrealign_score', 'aesthetic_v25', 'deqa_score',
                 'subject_sharpness', 'subject_prominence', 'subject_placement', 'bg_separation',
+                'channel_clip_highlight_pct', 'channel_clip_shadow_pct', 'image_width', 'image_height',
                 'form_symmetry', 'form_balance', 'form_edge_entropy', 'form_fractal', 'color_harmony',
                 'vcg_suitability_score',
             ]
@@ -1627,6 +1633,9 @@ class Facet:
                     except Exception as e:
                         logger.warning("Embedding recalculation failed for %s: %s", row_dict.get('path', 'unknown'), e)
 
+                min_faces = self.config.get_face_detection_settings().get('min_faces_for_group', 4)
+                new_is_group = int((row_dict.get('face_count') or 0) >= min_faces)
+                row_dict['is_group_portrait'] = new_is_group
                 # Determine category for this photo (needed for per-category normalization and storage)
                 category = self._determine_photo_category(row_dict, self.config)
 
@@ -1659,11 +1668,7 @@ class Facet:
                         if normalized is not None:
                             row_dict['eye_sharpness'] = normalized
 
-                # Recompute is_group_portrait based on current config threshold
-                face_count = row_dict.get('face_count') or 0
-                min_faces_for_group = self.config.get_face_detection_settings().get('min_faces_for_group', 4)
-                new_is_group = 1 if face_count >= min_faces_for_group else 0
-                row_dict['is_group_portrait'] = new_is_group
+
 
                 # Recompute exposure_score from stored histogram if available
                 decoded_histogram = unpack_histogram(row_dict.get('histogram_data'))
@@ -1694,7 +1699,8 @@ class Facet:
                 recalc_standard += 1
                 categories_updated += 1
 
-                new_exposure = round(row_dict.get('exposure_score', 5.0), 4)
+                exposure = row_dict.get('exposure_score')
+                new_exposure = round(exposure, 4) if exposure is not None else None
                 vcg_suitability = row_dict.get('vcg_suitability_score')
                 if vcg_suitability is None:
                     vcg_suitability = new_score
@@ -1705,6 +1711,7 @@ class Facet:
                     (round(new_score, 2), self.config.version_hash, category,
                      new_is_group, new_exposure, vcg_suitability,
                      vcg_submission, VCG_SCORE_VERSION, vcg_scored_at(),
+                     potential_score(dict(row_dict, category=category, exposure_score=new_exposure)),
                      row_dict['path'])
                 )
 
@@ -1721,7 +1728,7 @@ class Facet:
                     "UPDATE photos SET aggregate = ?, config_version = ?, category = ?, "
                     "is_group_portrait = ?, exposure_score = ?, "
                     "vcg_suitability_score = ?, vcg_submission_score = ?, "
-                    "vcg_score_version = ?, vcg_scored_at = ? WHERE path = ?",
+                    "vcg_score_version = ?, vcg_scored_at = ?, potential_score = ? WHERE path = ?",
                     updates,
                 )
             except sqlite3.DatabaseError as e:
@@ -1867,22 +1874,13 @@ class Facet:
         return results, len(rows), no_landmark_count, decode_errors
 
     def recompute_blink_detection(self, photo_path=None):
-        """
-        Re-compute blink detection using stored landmarks from the faces table.
-
-        Optimized version:
-        - Uses stored landmark_2d_106 to calculate EAR directly (no AI inference)
-        - Falls back to thumbnail-based detection for faces without stored landmarks
-        - ~100x faster than thumbnail-based detection when landmarks are available
-        """
+        """Recompute blink flags using the same geometry and pose gate as the scan."""
         from analyzers import FaceAnalyzer as _FaceAnalyzer
-
-        face_detection = self.config.config.get('face_detection', {})
-        blink_threshold = face_detection.get('blink_ear_threshold', 0.21)
+        threshold = self.config.get_face_detection_settings().get('blink_ear_threshold', _FaceAnalyzer.EAR_BLINK)
 
         def _compute(row, landmarks):
-            avg_ear = _FaceAnalyzer.compute_avg_ear(landmarks)
-            return row['photo_path'], 1 if avg_ear < blink_threshold else 0
+            eyes = _FaceAnalyzer.compute_eyes_open_score(landmarks, threshold=threshold)
+            return row['photo_path'], None if eyes is None else int(eyes <= _FaceAnalyzer.EYES_CLOSED_MAX)
 
         per_face, total, no_landmark_count, _ = Facet._foreach_face_landmark(
             self.db_path, "photo_path, landmark_2d_106", "EAR from landmarks", _compute, photo_path=photo_path)
@@ -1892,11 +1890,9 @@ class Facet:
 
         photo_blink_status = {}  # {path: is_blink}
         for path, is_blink in per_face:
-            # If ANY face is blinking, the photo is marked as blink
-            if path not in photo_blink_status:
-                photo_blink_status[path] = is_blink
-            elif is_blink:
-                photo_blink_status[path] = 1
+            photo_blink_status.setdefault(path, None)
+            if is_blink is not None:
+                photo_blink_status[path] = max(photo_blink_status[path] or 0, is_blink)
 
         if no_landmark_count > 0:
             logger.debug("Note: %s faces lack stored landmarks.", no_landmark_count)
@@ -1929,47 +1925,34 @@ class Facet:
         from collections import defaultdict
         from analyzers import FaceAnalyzer as _FaceAnalyzer
 
+        threshold = self.config.get_face_detection_settings().get('blink_ear_threshold', _FaceAnalyzer.EAR_BLINK)
+
         def _compute(row, landmarks):
-            return (row['photo_path'],
-                    _FaceAnalyzer.compute_eyes_open_score(landmarks),
-                    _FaceAnalyzer.compute_expression_score(landmarks))
+            eyes = _FaceAnalyzer.compute_eyes_open_score(landmarks, threshold=threshold)
+            smile = _FaceAnalyzer.compute_smile_score(landmarks)
+            expression = _FaceAnalyzer.expression_quality(landmarks, smile)
+            return row['photo_path'], row['id'], dict(eyes_open_score=eyes, smile_score=smile,
+                                                      expression_score=expression)
 
-        per_face, total, no_landmark_count, _ = Facet._foreach_face_landmark(
-            self.db_path, "photo_path, landmark_2d_106",
-            "Eyes/expression from landmarks", _compute, photo_path=photo_path)
-
-        if not total:
-            logger.info("No faces with stored landmarks — nothing to compute.")
-            if no_landmark_count:
-                logger.info("  %s faces lack landmarks; re-scan to store them.", no_landmark_count)
-            return 0
-
-        logger.info("Computing eyes/expression from stored landmarks for %s faces...", total)
-
-        per_photo_eyes = defaultdict(list)
-        per_photo_expr = defaultdict(list)
-        for path, eyes, expr in per_face:
-            per_photo_eyes[path].append(eyes)
-            per_photo_expr[path].append(expr)
-
-        update_data = []
-        for path in per_photo_eyes:
-            eyes = _FaceAnalyzer.aggregate_eyes_open(per_photo_eyes[path])
-            expr = _FaceAnalyzer.aggregate_expression(per_photo_expr[path])
-            update_data.append((eyes, expr, path))
-
-        logger.info("Saving results to database...")
+        per_face, _, _, errors = Facet._foreach_face_landmark(
+            self.db_path, "id, landmark_2d_106", "Eyes/expression from landmarks",
+            _compute, photo_path=photo_path)
+        if errors:
+            logger.warning("Skipped %d invalid landmark records", errors)
+        grouped = defaultdict(list)
+        face_updates = []
+        for path, face_id, detail in per_face:
+            grouped[path].append(detail)
+            face_updates.append((detail['eyes_open_score'], detail['smile_score'], face_id))
+        updates = [dict(path=path, **_FaceAnalyzer.photo_signals(details))
+                   for path, details in grouped.items()]
         with get_connection(self.db_path) as conn:
+            conn.executemany("UPDATE faces SET eyes_open_score=?, smile_score=? WHERE id=?", face_updates)
             conn.executemany(
-                "UPDATE photos SET eyes_open_score = ?, expression_score = ? WHERE path = ?",
-                update_data,
-            )
+                "UPDATE photos SET eyes_open_score=:eyes_open_score, expression_score=:expression_score, "
+                "is_blink=:is_blink WHERE path=:path", updates)
             conn.commit()
-
-        if no_landmark_count:
-            logger.info("Note: %s faces lack stored landmarks (skipped).", no_landmark_count)
-        logger.info("Finished. Updated %s photos with eyes/expression scores.", len(update_data))
-        return len(update_data)
+        return len(updates)
 
     def recompute_face_signals(self, force=False, photo_path=None):
         """Backfill per-face eyes-open and smile scores from stored 106-pt landmarks.
@@ -1989,8 +1972,11 @@ class Facet:
         """
         from analyzers import FaceAnalyzer as _FaceAnalyzer
 
+        settings = self.config.get_face_detection_settings() if hasattr(self, 'config') else {}
+        threshold = settings.get('blink_ear_threshold', _FaceAnalyzer.EAR_BLINK)
+
         def _compute(row, landmarks):
-            return (_FaceAnalyzer.compute_eyes_open_score(landmarks),
+            return (_FaceAnalyzer.compute_eyes_open_score(landmarks, threshold=threshold),
                     _FaceAnalyzer.compute_smile_score(landmarks),
                     row['id'])
 
@@ -2461,9 +2447,12 @@ class Facet:
 
         # Phase 2: Collect all face records for batch insert (including thumbnails,
         # landmarks and per-face quality signals — shared upsert: see db.schema)
+        from analyzers import FaceAnalyzer as _FaceAnalyzer
         face_records = []
         for res, _ in results_with_images:
             face_details = res.get('face_details', [])
+            res.update(_FaceAnalyzer.photo_signals(face_details))
+            res['potential_score'] = potential_score(res)
             for face in face_details:
                 if face.get('embedding'):
                     face_records.append(face_upsert_row(res['path'], face))
@@ -2485,9 +2474,10 @@ class Facet:
                     res.setdefault(form_col, None)
                 conn.execute(_photos_upsert(f'''
                     INSERT OR REPLACE INTO photos (
-                        path, filename, category, image_width, image_height,
+                        path, filename, category, image_width, image_height, potential_score,
                         date_taken, camera_model, lens_model, iso, f_stop,
                         shutter_speed, focal_length, focal_length_35mm, aesthetic, face_count, face_quality,
+                        eyes_open_score, expression_score,
                         eye_sharpness, face_sharpness, face_ratio, tech_sharpness, color_score,
                         exposure_score, comp_score, isolation_bonus, is_blink, phash, aggregate, thumbnail,
                         clip_embedding, raw_sharpness_variance, histogram_data, histogram_spread,
@@ -2507,9 +2497,10 @@ class Facet:
                         gps_latitude, gps_longitude, scanned_at, render_version
                     )
                     VALUES (
-                        :path, :filename, :category, :image_width, :image_height,
+                        :path, :filename, :category, :image_width, :image_height, :potential_score,
                         :date_taken, :camera_model, :lens_model, :iso, :f_stop,
                         :shutter_speed, :focal_length, :focal_length_35mm, :aesthetic, :face_count, :face_quality,
+                        :eyes_open_score, :expression_score,
                         :eye_sharpness, :face_sharpness, :face_ratio, :tech_sharpness, :color_score,
                         :exposure_score, :comp_score, :isolation_bonus, :is_blink, :phash, :aggregate, :thumbnail,
                         :clip_embedding, :raw_sharpness_variance, :histogram_data, :histogram_spread,
@@ -2529,6 +2520,8 @@ class Facet:
                         :gps_latitude, :gps_longitude, datetime('now'), {DISPLAY_RENDER_VERSION}
                     )
                 '''), res)
+
+            sync_photo_tags(conn, ((res['path'], res.get('tags')) for res, _ in results_with_images))
 
             # Refresh faces for every photo we just wrote (the UPSERT no longer
             # cascade-deletes them) — this also clears stale faces on a photo
@@ -2603,7 +2596,17 @@ class Facet:
 
         with get_connection(self.db_path, row_factory=False) as conn:
             for res, _, computed_columns in batch:
+                if refresh_faces:
+                    from analyzers import FaceAnalyzer as _FaceAnalyzer
+                    signals = _FaceAnalyzer.photo_signals(res.get('face_details', []))
+                    res.update(signals)
+                    computed_columns = tuple(sorted(set(computed_columns).union(signals)))
                 conn.execute(_photos_partial_upsert(computed_columns), res)
+
+            # Restricted passes only have a subset of the inputs in memory.
+            refresh_potential(conn, (res['path'] for res, _, _ in batch))
+
+            sync_photo_tags(conn, ((res['path'], res.get('tags')) for res, _, keys in batch if 'tags' in keys))
 
             if refresh_faces:
                 conn.executemany(
@@ -2661,7 +2664,13 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
     """Flags the highest-scoring image in groups of visually similar photos."""
     # Load burst detection settings from config
     config = ScoringConfig(config_path)
+    from processing.burst_score import burst_weights_from_config, rank_photos, score_columns
+    weights = burst_weights_from_config(config.config.get('burst_scoring'))
     burst_config = config.get_burst_detection_settings()
+    similarity = config.config.get('similarity_groups', {})
+    similar_options = dict(weights=weights, config=config, threshold=similarity.get('default_threshold', .85),
+                           max_group_size=similarity.get('max_group_size', 50),
+                           max_photos=similarity.get('max_photos', 10000))
     similarity_percent = burst_config.get('similarity_threshold_percent', 88)
     time_window_minutes = burst_config.get('time_window_minutes', 60)
     rapid_burst_seconds = burst_config.get('rapid_burst_seconds', 5)
@@ -2674,18 +2683,14 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
 
     with get_connection(db_path) as conn:
         photos = conn.execute(
-            "SELECT path, date_taken, aggregate, phash, "
-            "face_count, eyes_open_score, expression_score, tech_sharpness, "
-            "(SELECT ls.learned_score FROM learned_scores ls "
-            " WHERE ls.photo_path = photos.path AND ls.user_id IS NULL "
-            " AND ls.category IS NULL) AS learned_score "
+            f"SELECT path, date_taken, phash, {score_columns(conn, for_group=True)} "
             "FROM photos WHERE phash IS NOT NULL "
             "AND COALESCE(group_source,'auto') != 'manual' AND (group_type IS NULL OR group_type IN ('burst','similar')) "
             + ("AND group_id IS NULL " if only_unassigned else "") + "ORDER BY date_taken"
         ).fetchall()
         if not photos:
             from db.photo_groups import rebuild_similar_groups
-            rebuild_similar_groups(conn,threshold=config.config.get('similarity_groups',{}).get('default_threshold',.85),max_group_size=config.config.get('similarity_groups',{}).get('max_group_size',50),max_photos=config.config.get('similarity_groups',{}).get('max_photos',10000))
+            rebuild_similar_groups(conn, **similar_options)
             conn.commit()
             return
 
@@ -2706,7 +2711,6 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
             return bin(int(hash1, 16) ^ int(hash2, 16)).count('1')
 
         from utils.date_utils import parse_date
-        from utils.selection import pick_lead
 
         def shares_person(path1, path2):
             """Check if two photos share at least one identified person."""
@@ -2745,9 +2749,13 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
 
             return False
 
+        def add_burst(members):
+            if len(members) >= 2:
+                ranked = rank_photos((dict(p) for p in members), weights, config=config)
+                candidates.append({'kind': 'burst', 'paths': [p['path'] for p in members],
+                                   'lead': ranked[0]['path']})
+
         current_burst = [photos[0]]
-        group_id = 0
-        burst_groups_for_emit = []
         candidates = []
         if only_unassigned:
             existing = {}
@@ -2761,41 +2769,17 @@ def process_bursts(db_path, config_path=None, only_unassigned=False):
             if is_similar_to_burst(photos[i], current_burst, max_hamming_distance, time_window_minutes, rapid_burst_seconds):
                 current_burst.append(photos[i])
             else:
-                # Finalize previous burst
-                if current_burst:
-                    # Composite best-of: aggregate dominates, eyes-open / expression /
-                    # sharpness break near-ties toward the better keeper frame.
-                    winner = pick_lead([dict(p) for p in current_burst])
-                    if len(current_burst) >= 2:
-                        candidates.append({'kind':'burst','paths':[p['path'] for p in current_burst],'lead':winner['path']})
-                        burst_groups_for_emit.append({
-                            'burst_group_id': group_id,
-                            'photo_count': len(current_burst),
-                            'best_path': winner['path'],
-                            'paths': [p['path'] for p in current_burst],
-                        })
-                        group_id += 1
+                add_burst(current_burst)
                 current_burst = [photos[i]]
 
-        # Handle final burst
-        if current_burst:
-            winner = pick_lead([dict(p) for p in current_burst])
-            if len(current_burst) >= 2:
-                candidates.append({'kind':'burst','paths':[p['path'] for p in current_burst],'lead':winner['path']})
-                burst_groups_for_emit.append({
-                    'burst_group_id': group_id,
-                    'photo_count': len(current_burst),
-                    'best_path': winner['path'],
-                    'paths': [p['path'] for p in current_burst],
-                })
-
+        add_burst(current_burst)
         from db.photo_groups import assign_auto_groups, rebuild_similar_groups
         assigned = assign_auto_groups(conn,candidates,['burst'])
-        rebuild_similar_groups(conn,threshold=config.config.get('similarity_groups',{}).get('default_threshold',.85),max_group_size=config.config.get('similarity_groups',{}).get('max_group_size',50),max_photos=config.config.get('similarity_groups',{}).get('max_photos',10000))
+        rebuild_similar_groups(conn, **similar_options)
         burst_groups_for_emit = [{'burst_group_id':g['group_id'],'photo_count':len(g['paths']),
                                  'best_path':g['lead'],'paths':g['paths']} for g in assigned]
         conn.commit()
-        logger.info("Assigned %d burst groups", group_id + 1 if current_burst and len(current_burst) >= 2 else group_id)
+        logger.info("Assigned %d burst groups", len(assigned))
 
     # Emit plugin events for burst groups
     from plugins import get_plugin_manager

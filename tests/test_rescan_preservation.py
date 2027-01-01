@@ -90,6 +90,25 @@ def scored_db(tmp_path):
     return db, facet
 
 
+def test_scan_potential_matches_backfill(scored_db):
+    from processing.edit_potential import refresh_potential
+
+    db, facet = scored_db
+    with get_connection(db) as conn:
+        initial = conn.execute("SELECT potential_score FROM photos WHERE path='/p/a.jpg'").fetchone()[0]
+        assert initial is not None
+    photo = _base_result('/p/a.jpg', 5.0)
+    photo['exposure_score'] = 9
+    facet.save_photos_batch([(photo, _IMG)])
+    with get_connection(db) as conn:
+        updated = conn.execute("SELECT potential_score FROM photos WHERE path='/p/a.jpg'").fetchone()[0]
+        assert updated < initial
+        conn.execute("UPDATE photos SET potential_score=NULL")
+        assert refresh_potential(conn) == (2, 1, 1)
+        assert refresh_potential(conn) == (2, 1, 0)
+        assert conn.execute("SELECT potential_score, star_rating FROM photos WHERE path='/p/a.jpg'").fetchone()[:] == (updated, 5)
+
+
 def test_rescan_preserves_user_and_derived_data(scored_db):
     db, facet = scored_db
     # Re-scan (--force): same path, new scores.
@@ -138,12 +157,15 @@ def test_rescan_refreshes_faces(scored_db):
         'confidence': 0.9, 'thumbnail': b'f',
         'landmark_2d_106': b'\x00' * 8, 'eyes_open_score': 8.0, 'smile_score': 6.0,
     }
+    face['expression_score'] = 7.5
     res = _base_result('/p/a.jpg', 7.0)
     res['face_count'] = 1
     res['face_details'] = [face]
     facet.save_photos_batch([(res, _IMG)])
     with get_connection(db, row_factory=True) as conn:
         assert conn.execute("SELECT COUNT(*) FROM faces WHERE photo_path='/p/a.jpg'").fetchone()[0] == 1
+        assert tuple(conn.execute("SELECT eyes_open_score,expression_score FROM photos "
+                                  "WHERE path='/p/a.jpg'").fetchone()) == (8.0, 7.5)
     # Re-scan with zero faces must clear the stale face.
     facet.save_photos_batch([(_base_result('/p/a.jpg', 7.5), _IMG)])
     with get_connection(db, row_factory=True) as conn:

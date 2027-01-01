@@ -74,6 +74,9 @@ export interface CullingGroup {
   reason: string;
   photos: CullingPhoto[];
   best_path: string;
+  runner_up_path?: string | null;
+  score_gap?: number | null;
+  selection_confidence?: 'review' | 'medium' | 'high' | null;
   count: number;
   category?: string | null;
   /** Set only when EVERY frame belongs to one sequence, so the group is not a set
@@ -84,6 +87,32 @@ export interface CullingGroup {
   end?: string | null;
   moment?: string | null;
   moment_confidence?: number | null;
+}
+
+/** Resolve by path since the displayed order can differ from the ranking. */
+@Pipe({ name: 'keeperComparison' })
+export class KeeperComparisonPipe implements PipeTransform {
+  transform(group: CullingGroup) {
+    const { runner_up_path, score_gap, selection_confidence } = group;
+    if (!['burst', 'similar', 'manual_similar'].includes(group.type) || group.sequence_kind ||
+        !runner_up_path || runner_up_path === group.best_path || score_gap == null ||
+        !Number.isFinite(score_gap) || score_gap < 0 || !selection_confidence) return null;
+    const best = group.photos.find(p => p.path === group.best_path);
+    const index = group.photos.findIndex(p => p.path === runner_up_path);
+    const second = group.photos[index];
+    if (!best || !second) return null;
+    // A tie has no winning metric. A blink on both frames is not an advantage.
+    const reason = second.cull_reason?.key;
+    const advantage = score_gap === 0 ? 'tie'
+      : reason === 'eyes_closed' && !best.is_blink && best.cull_reason?.key === 'best'
+        && best.eyes_open_score != null && second.eyes_open_score != null
+        && best.eyes_open_score > second.eyes_open_score ? 'eyes'
+      : reason === 'soft' ? 'sharpness'
+      : reason === 'expression' ? 'expression'
+      : reason === 'lower_aesthetic' ? 'aesthetic'
+      : reason === 'lower_overall' ? 'overall' : 'score';
+    return { best, second, index, gap: score_gap, confidence: selection_confidence, advantage } as const;
+  }
 }
 
 /** Render a bracket frame's exposure offset as a signed badge ("+2 EV", "0 EV").

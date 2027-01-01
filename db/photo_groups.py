@@ -60,9 +60,11 @@ def assign_auto_groups(conn, candidates, kinds):
             offsets = candidate.get('offsets', {})
             conn.executemany(
                 'UPDATE photos SET group_id=?, group_type=?, group_source=\'auto\', '
-                'sequence_kind=?, sequence_ev_offset=?, is_sequence_lead=?, is_burst_lead=? WHERE path=?',
+                'sequence_kind=?, sequence_ev_offset=?, is_sequence_lead=?, '
+                "is_burst_lead=CASE WHEN burst_reviewed=1 AND ? IN ('burst','similar') "
+                "THEN is_burst_lead ELSE ? END WHERE path=?",
                 [(gid, kind, kind if kind in SEQUENCE_TYPES else None, offsets.get(path),
-                  int(path == lead and kind in SEQUENCE_TYPES), int(path == lead), path) for path in paths])
+                  int(path == lead and kind in SEQUENCE_TYPES), kind, int(path == lead), path) for path in paths])
             claimed.update(paths)
             assigned.append({'group_id': gid, 'kind': kind, 'paths': paths, 'lead': lead})
         # 较高优先级取走成员后，自动组不足两张则解除残余关系；人工组不作隐式修改。
@@ -145,14 +147,21 @@ def migrate_photo_groups(conn):
         raise
 
 
-def rebuild_similar_groups(conn, threshold=0.85, max_group_size=50, max_photos=10000):
+def rebuild_similar_groups(conn, threshold=0.85, max_group_size=50, max_photos=10000, weights=None,
+                           *, config=None):
     """仅对没有更高优先级归属的照片形成相似组，编号持久保存。"""
     import numpy as np
     from utils.embedding import bytes_to_normalized_embedding, filter_uniform_embeddings
     from utils.union_find import UnionFind
-    rows = conn.execute("SELECT path,clip_embedding FROM photos WHERE clip_embedding IS NOT NULL "
+    from config import ScoringConfig
+    from processing.burst_score import burst_weights_from_config, rank_photos, score_columns
+    config = config if config is not None else ScoringConfig(validate=False)
+    weights = weights if weights is not None else burst_weights_from_config(config.config.get('burst_scoring'))
+    cursor = conn.execute(f"SELECT path,clip_embedding,{score_columns(conn, for_group=True)} FROM photos WHERE clip_embedding IS NOT NULL "
                         "AND (group_id IS NULL OR (group_type='similar' AND COALESCE(group_source,'auto')!='manual')) "
-                        'ORDER BY date_taken DESC,path LIMIT ?', (max_photos,)).fetchall()
+                        'ORDER BY date_taken DESC,path LIMIT ?', (max_photos,))
+    names = [c[0] for c in cursor.description]
+    rows = cursor.fetchall()
     embeddings, valid = [], []
     for i, row in enumerate(rows):
         embedding = bytes_to_normalized_embedding(row[1])
@@ -172,6 +181,10 @@ def rebuild_similar_groups(conn, threshold=0.85, max_group_size=50, max_photos=1
                     uf.union(i, int(j))
         groups = defaultdict(list)
         for i, row_index in enumerate(valid):
-            groups[uf.find(i)].append(rows[row_index][0])
-        candidates = [{'kind':'similar','paths': paths} for paths in groups.values() if 2 <= len(paths) <= max_group_size]
+            groups[uf.find(i)].append(dict(zip(names, rows[row_index])))
+        for members in groups.values():
+            if 2 <= len(members) <= max_group_size:
+                ranked = rank_photos(members, weights, config=config)
+                candidates.append({'kind': 'similar', 'paths': [p['path'] for p in members],
+                                   'lead': ranked[0]['path']})
     return assign_auto_groups(conn, candidates, ['similar'])

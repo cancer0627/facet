@@ -166,14 +166,13 @@ def _load_burst_scores(conn, paths, weights):
     also reads from photos), so the gate compares the keeper head against the
     exact heuristic pick.
     """
-    from processing.burst_score import compute_burst_score
+    from processing.burst_score import compute_burst_score, score_columns
     from api.db_helpers import select_in_chunks
-    cols = ("path, aggregate, aesthetic, tech_sharpness, is_blink, face_count, "
-            "eyes_open_score, expression_score")
+    cols = 'path, ' + score_columns(conn)
     out = {}
     for r in select_in_chunks(
             conn, f"SELECT {cols} FROM photos WHERE path IN ({{placeholders}})", paths):
-        out[r['path']] = compute_burst_score(dict(r), weights)
+        out[r['path']] = round(compute_burst_score(dict(r), weights), 2)
     return out
 
 

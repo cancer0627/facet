@@ -99,7 +99,30 @@ class MediaCritiqueCategoryReason(BaseModel):
     rejected: list[MediaCritiqueRejectedCategory] = []
 
 
+class EditAdjustment(BaseModel):
+    control: Literal['exposure', 'highlights', 'shadows', 'contrast', 'vibrance', 'noise_reduction']
+    value: float
+    unit: Literal['EV', 'points']
+    reason: Literal['low_light', 'high_light', 'bright_areas', 'dark_areas', 'flat', 'muted', 'noise']
+    metric: str
+    observed: float
+
+
+class EditPotential(BaseModel):
+    score: float
+    level: Literal['high', 'medium', 'low']
+    focus: Literal['try_exposure', 'try_contrast', 'try_denoise', 'keep_mood', 'review_detail']
+
+
+class EditPlan(BaseModel):
+    potential: Optional[EditPotential] = None
+    profile: Literal['facet-preview-v1']
+    adjustments: list[EditAdjustment]
+    warnings: list[Literal['check_highlights', 'check_shadows']]
+
+
 class MediaCritiqueResponse(BaseModel):
+    edit_plan: Optional[EditPlan] = None
     category: str
     category_reason: MediaCritiqueCategoryReason
     aggregate: Optional[float] = None

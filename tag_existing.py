@@ -12,10 +12,10 @@ logger = logging.getLogger("facet.tag_existing")
 
 from models.tagger import CLIPTagger
 from utils import tags_to_string, get_tag_params
-from db.tags import migrate_tags_to_lookup
+from db.tags import sync_photo_tags
 
 
-def tag_untagged_photos(db_path, tagger, threshold=0.22, max_tags=5, verbose=False, force=False):
+def tag_untagged_photos(db_path, tagger, threshold=0.22, max_tags=5, verbose=False, force=False, changed_paths=None):
     """
     Tag photos that have CLIP embeddings but no tags.
 
@@ -49,28 +49,32 @@ def tag_untagged_photos(db_path, tagger, threshold=0.22, max_tags=5, verbose=Fal
         if not rows:
             return 0
 
-        tagged_count = 0
+        changes = []
         for row in rows:
             tag_list = tagger.get_tags_from_embedding(
                 row['clip_embedding'], threshold=threshold, max_tags=max_tags
             )
             if tag_list:
                 tags_str = tags_to_string(tag_list)
-                conn.execute('UPDATE photos SET tags = ? WHERE path = ?', (tags_str, row['path']))
-                tagged_count += 1
+                changes.append((row['path'], tags_str))
                 if verbose:
                     logger.info("  %s: %s", row['filename'], tags_str)
 
+        conn.executemany('UPDATE photos SET tags = ?, config_version = NULL WHERE path = ?',
+                         [(tags, path) for path, tags in changes])
+        sync_photo_tags(conn, changes)
         conn.commit()
+        if changed_paths is not None:
+            changed_paths.extend(path for path, _ in changes)
         skipped = getattr(tagger, 'skipped_dim_mismatch', 0)
         if skipped:
             logger.warning(
                 "%d photo(s) skipped: their stored embedding does not match this "
                 "tagger's text tower. They stay untagged until re-embedded.", skipped)
-        return tagged_count
+        return len(changes)
 
 
-def run_tagging(db_path, tagger, config):
+def run_tagging(db_path, tagger, config, changed_paths=None):
     """
     Run tagging using settings from config.
 
@@ -88,7 +92,7 @@ def run_tagging(db_path, tagger, config):
 
     threshold, max_tags = get_tag_params(config)
 
-    return tag_untagged_photos(db_path, tagger, threshold, max_tags)
+    return tag_untagged_photos(db_path, tagger, threshold, max_tags, changed_paths=changed_paths)
 
 
 def build_clip_tagger(config, device=None):
@@ -189,13 +193,15 @@ def main():
     if args.dry_run:
         logger.info("[DRY RUN] Would tag up to %d photos", count)
     else:
-        tagged = tag_untagged_photos(args.db, tagger, threshold, max_tags, verbose=True, force=args.force)
+        changed_paths = []
+        tagged = tag_untagged_photos(args.db, tagger, threshold, max_tags, verbose=True,
+                                     force=args.force, changed_paths=changed_paths)
         logger.info("Tagged %d photos", tagged)
 
-        # Update photo_tags lookup table for fast queries
-        if tagged > 0:
-            logger.info("Updating photo_tags lookup table...")
-            migrate_tags_to_lookup(args.db)
+        if changed_paths:
+            from processing.scorer import Facet
+            Facet(args.db, args.config, lightweight=True).update_all_aggregates(
+                use_embeddings=False, photo_path=changed_paths)
 
 
 if __name__ == '__main__':

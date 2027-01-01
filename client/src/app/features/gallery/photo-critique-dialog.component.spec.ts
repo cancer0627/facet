@@ -1,4 +1,5 @@
 import type { Mock } from 'vitest';
+import { I18N_KEYS } from '../../core/i18n/keys';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { MatSnackBar } from '@angular/material/snack-bar';
@@ -136,7 +137,7 @@ describe('PhotoCritiqueDialogComponent overlay error handling', () => {
 describe('PhotoCritiqueDialogComponent personalized suggestions', () => {
   function setup(mockApi: { get: Mock }) {
     const mockAuth = { hasFeature: vi.fn(() => true) };
-    const mockI18n = { t: vi.fn((key: string) => key), locale: signal('zh') };
+    const mockI18n = { t: vi.fn((key: string) => key), locale: signal('zh'), translations: signal({}) };
     const mockSnack = { open: vi.fn() };
 
     TestBed.resetTestingModule();
@@ -175,6 +176,20 @@ describe('PhotoCritiqueDialogComponent personalized suggestions', () => {
     reason: null,
     warning: null,
   };
+
+  it('renders guidance for zero potential even without adjustments or warnings', async () => {
+    const edit_plan = {
+      profile: 'facet-preview-v1', adjustments: [], warnings: [],
+      potential: { score: 0, level: 'low', focus: 'review_detail' },
+    };
+    setup({ get: vi.fn((path: string) => of(path === '/critique' ? { ...critique, edit_plan } : personalized)) });
+    const fixture = TestBed.createComponent(PhotoCritiqueDialogComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain(I18N_KEYS.critique.edit_plan.review_detail);
+    expect(fixture.nativeElement.textContent).toContain('0.00');
+  });
 
   it('shows rules while combined generation is pending and then reads cached suggestions', async () => {
     const generated = new Subject<unknown>();

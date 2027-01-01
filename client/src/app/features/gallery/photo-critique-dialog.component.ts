@@ -7,6 +7,7 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { firstValueFrom, timeout } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
+import type { components } from '../../core/api/schema';
 import { AuthService } from '../../core/services/auth.service';
 import { I18nService } from '../../core/services/i18n.service';
 import { TranslatePipe } from '../../shared/pipes/translate.pipe';
@@ -64,6 +65,7 @@ interface SkinTonePenalty {
 }
 
 interface CritiqueResponse {
+  edit_plan?: components['schemas']['EditPlan'] | null;
   category: string;
   category_reason: CategoryReason;
   aggregate: number;
@@ -321,6 +323,35 @@ export class DistortionLabelPipe implements PipeTransform {
           </div>
         }
 
+        @if (c.edit_plan; as plan) {
+          @if (plan.potential || plan.adjustments.length || plan.warnings.length) {
+            <section class="mb-3 text-sm">
+              <h3 class="font-medium mb-1">{{ I18N.critique.edit_plan.title | translate }}</h3>
+              @if (plan.potential; as potential) {
+                <p class="mb-1">
+                  <strong>{{ I18N.sort_options.potential_score | translate }} {{ potential.score | number:'1.2-2' }}</strong>
+                  · {{ I18N.critique.edit_plan[potential.level] | translate }}
+                </p>
+                <p class="mb-2">{{ I18N.critique.edit_plan[potential.focus] | translate }}</p>
+              }
+              @for (item of plan.adjustments; track item.control) {
+                <div class="flex justify-between gap-3">
+                  <span>{{ I18N.critique.edit_plan[item.reason] | translate }}</span>
+                  <strong class="tabular-nums whitespace-nowrap">
+                    {{ item.value > 0 ? '+' : '' }}{{ item.value | number:'1.0-2' }}{{ item.unit === 'EV' ? ' EV' : '' }}
+                  </strong>
+                </div>
+              }
+              @for (warning of plan.warnings; track warning) {
+                <p class="text-amber-400">{{ I18N.critique.edit_plan[warning] | translate }}</p>
+              }
+              @if (plan.adjustments.length) {
+                <p class="text-xs opacity-70">{{ I18N.critique.edit_plan.note | translate }}</p>
+              }
+            </section>
+          }
+        }
+
         <!-- Suggestions -->
         @if (c.suggestions.length) {
           <div class="mb-3">
@@ -443,7 +474,7 @@ export class DistortionLabelPipe implements PipeTransform {
   `,
 })
 export class PhotoCritiqueDialogComponent implements OnInit, OnDestroy {
-  protected readonly I18N = I18N_KEYS;
+  protected get I18N() { return I18N_KEYS; }
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly i18n = inject(I18nService);

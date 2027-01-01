@@ -165,6 +165,7 @@ class TestImage:
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "image/jpeg"
         assert resp.content == jpeg_bytes
+        assert resp.headers["cache-control"] == "no-store"
 
     def test_image_raw_decode_failure_without_fallback_returns_500(self, client, tmp_path):
         """Without fallback=thumbnail, a RAW decode failure still surfaces as a 500."""

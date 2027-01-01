@@ -1,5 +1,5 @@
 import {
-  IsKeptPipe, IsDecidedPipe, IsConfirmedPipe, IsPassingPipe, PassCountdownPipe,
+  KeeperComparisonPipe, IsKeptPipe, IsDecidedPipe, IsConfirmedPipe, IsPassingPipe, PassCountdownPipe,
   FacesForPathPipe, FacePoorExpressionPipe, FaceRingClassPipe, FaceDimmedPipe,
   WeightRemainingPipe, SortIconPipe, CategoryIconPipe, CullProfileIconPipe,
   CullPreviewUrlPipe, SubjectForPathPipe, SubjectRingClassPipe, EvOffsetPipe,
@@ -28,6 +28,27 @@ const keySubject = (overrides: Partial<KeySubject> = {}): KeySubject => ({
 
 const group = (overrides: Partial<CullingGroup> = {}): CullingGroup => ({
   group_id: 1, type: 'burst', reason: '', photos: [], best_path: '', count: 0, ...overrides,
+});
+
+describe('KeeperComparisonPipe', () => {
+  const pipe = new KeeperComparisonPipe();
+  const pair = group({
+    best_path: 'a', runner_up_path: 'b', selection_confidence: 'review', score_gap: 0,
+    photos: ['a', 'b'].map(path => ({
+      path, filename: path, aggregate: null, aesthetic: null, tech_sharpness: null,
+      is_blink: 0, is_burst_lead: 0, date_taken: null, burst_score: 7,
+      cull_reason: { key: 'soft', value: null },
+    })),
+  });
+  it('does not attribute a tie to a winning metric', () => {
+    expect(pipe.transform(pair)?.advantage).toBe('tie');
+  });
+  it('hides missing comparisons and non-competing sequences', () => {
+    expect(pipe.transform({ ...pair, runner_up_path: 'missing' })).toBeNull();
+    expect(pipe.transform({ ...pair, score_gap: null })).toBeNull();
+    expect(pipe.transform({ ...pair, type: 'panorama' })).toBeNull();
+    expect(pipe.transform({ ...pair, sequence_kind: 'bracket' })).toBeNull();
+  });
 });
 
 describe('IsKeptPipe', () => {

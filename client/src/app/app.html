@@ -238,16 +238,6 @@
         <button
           class="!hidden lg:!inline-flex"
           mat-icon-button
-          (click)="store.slideshowActive.set(!store.slideshowActive())"
-          [matTooltip]="I18N.slideshow.start | translate"
-          [attr.aria-label]="I18N.slideshow.start | translate"
-        >
-          <mat-icon [style.color]="store.slideshowActive() ? 'var(--mat-sys-primary)' : ''">slideshow</mat-icon>
-        </button>
-
-        <button
-          class="!hidden lg:!inline-flex"
-          mat-icon-button
           (click)="store.setFilterDrawerOpen(!store.filterDrawerOpen())"
           [matBadge]="store.activeFilterCount() || null"
           matBadgeColor="primary"
@@ -509,11 +499,6 @@
                 [attr.aria-label]="(store.isSelecting() ? 'gallery.selection.exit_mode' : 'gallery.selection.enter_mode') | translate"
                 [attr.aria-pressed]="store.isSelecting()" data-selection-toggle>
           <mat-icon>{{ store.isSelecting() ? 'close' : 'checklist' }}</mat-icon>
-        </button>
-
-        <!-- Slideshow toggle -->
-        <button mat-icon-button class="!w-10 !h-10 shrink-0" (click)="store.slideshowActive.set(!store.slideshowActive())" [matTooltip]="I18N.slideshow.start | translate" [attr.aria-label]="I18N.slideshow.start | translate">
-          <mat-icon [style.color]="store.slideshowActive() ? 'var(--mat-sys-primary)' : ''">slideshow</mat-icon>
         </button>
 
         <!-- Filter drawer toggle -->

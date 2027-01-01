@@ -41,8 +41,12 @@ class BurstGroup(BaseModel):
     burst_id: int
     photos: list[BurstGroupPhoto]
     best_path: Optional[str] = None
+    runner_up_path: Optional[str] = None
+    score_gap: Optional[float] = None
+    selection_confidence: Optional[str] = None
     count: int
     category: Optional[str] = None
+    category_conflict: Optional[bool] = None
     sequence_kind: Optional[str] = None
 
 

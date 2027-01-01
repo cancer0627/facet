@@ -233,6 +233,10 @@ const SOCIAL_SOURCE_KEYS: Record<string, string> = {
                   <span class="text-[var(--mat-sys-primary)] font-semibold">{{ p.aggregate | fixed:1 }}</span>
                 </div>
                 <div class="flex items-baseline gap-1.5">
+                  <span class="text-xs text-[var(--mat-sys-on-surface-variant)]">{{ I18N.sort_options.potential_score | translate }}</span>
+                  <span class="text-[var(--mat-sys-primary)] font-semibold">{{ p.potential_score == null ? '—' : (p.potential_score | fixed:2) }}</span>
+                </div>
+                <div class="flex items-baseline gap-1.5">
                   <span class="text-xs text-[var(--mat-sys-on-surface-variant)]">{{ I18N.sort_options.vcg_submission_score | translate }}</span>
                   @if (p.vcg_submission_score !== null && p.vcg_submission_score !== undefined) {
                     <span class="text-[var(--mat-sys-primary)] font-semibold">{{ p.vcg_submission_score | fixed:2 }}</span>

@@ -89,16 +89,16 @@ describe('PhotoTooltipComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('62%');
   });
 
-  it('renders the Visual China submission score with two decimals', () => {
-    fixture.componentInstance.photo.set(makePhoto({ vcg_submission_score: 6.83 }));
+  it('renders editing potential and Visual China submission scores with two decimals', () => {
+    fixture.componentInstance.photo.set(makePhoto({ potential_score: 4.27, vcg_submission_score: 6.83 }));
     fixture.detectChanges();
-    const text = fixture.nativeElement.textContent as string;
     const headlineScores = fixture.nativeElement.querySelectorAll('[data-score-style="headline"]') as NodeListOf<HTMLElement>;
     const scoreLayout = fixture.nativeElement.querySelector('[data-score-layout="stacked"]') as HTMLElement;
-    expect(text).toContain('sort_options.vcg_submission_score');
-    expect(text).toContain('6.83');
-    expect(headlineScores).toHaveLength(2);
+    expect(headlineScores).toHaveLength(3);
+    expect(headlineScores[1].textContent).toContain('sort_options.potential_score: 4.27');
+    expect(headlineScores[2].textContent).toMatch(/sort_options\.vcg_submission_score:\s*6\.83/);
     expect(headlineScores[1].className).toBe(headlineScores[0].className);
+    expect(headlineScores[2].className).toBe(headlineScores[0].className);
     expect(scoreLayout.classList).toContain('flex-col');
   });
 

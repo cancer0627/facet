@@ -132,7 +132,7 @@ def _set_burst_group(db_path, paths, gid=1):
     conn = sqlite3.connect(db_path)
     ph = ','.join('?' * len(paths))
     conn.execute(
-        f"UPDATE photos SET burst_group_id = {gid} WHERE path IN ({ph})", list(paths))
+        f"UPDATE photos SET group_type='burst', group_id=? WHERE path IN ({ph})", [gid, *paths])
     conn.commit()
     conn.close()
 
@@ -431,6 +431,7 @@ def test_build_ranker_dataset_heuristic_reflects_custom_weights(keeper_db):
     opt = WeightOptimizer(keeper_db)
     conn = sqlite3.connect(keeper_db)
     conn.row_factory = sqlite3.Row
+    conn.execute("UPDATE photos SET is_blink=0, face_count=1")
     data = pr.build_ranker_dataset(
         conn, opt, sources=['culling'], with_heuristic=True,
         heuristic_weights=(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),

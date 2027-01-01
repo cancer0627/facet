@@ -81,12 +81,12 @@ describe('GalleryFilterSidebarComponent', () => {
     expect(component).toBeTruthy();
   });
 
-  it('shows only aggregate and aesthetic ranges in the quality section', () => {
+  it('shows aggregate, editing potential, and aesthetic ranges in the quality section', () => {
     const qualityFilterIds = ADDITIONAL_FILTERS
       .filter(def => def.sectionKey === 'gallery.sidebar.quality')
       .map(def => def.id);
 
-    expect(qualityFilterIds).toEqual(['score_range', 'aesthetic_range']);
+    expect(qualityFilterIds).toEqual(['score_range', 'potential_range', 'aesthetic_range']);
   });
 
   describe('clampDef', () => {

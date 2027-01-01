@@ -19,7 +19,7 @@ class FaceAnalyzer:
     """Uses InsightFace to detect people and evaluate facial features."""
 
     def __init__(self, device='cuda', min_confidence=0.7, min_face_size=30,
-                 thumbnail_size=128, thumbnail_quality=85, blink_ear_threshold=0.21,
+                 thumbnail_size=128, thumbnail_quality=85, blink_ear_threshold=0.10,
                  min_faces_for_group=4, enable_3d_landmarks=False,
                  enable_blendshapes=False, blendshape_min_crop=192):
         self.available = False
@@ -154,7 +154,7 @@ class FaceAnalyzer:
         all_eye_scores = []
         all_raw_eye_scores = []
         all_face_sharpness = []
-        any_blink = False
+
         total_face_area = 0
 
         # Track bounding box that contains all faces
@@ -175,7 +175,7 @@ class FaceAnalyzer:
 
             # Eye sharpness using 106-point landmarks
             eye_score = 0
-            if hasattr(face, 'landmark_2d_106'):
+            if getattr(face, 'landmark_2d_106', None) is not None:
                 l_eye, r_eye = face.landmark_2d_106[38], face.landmark_2d_106[92]
                 eye_dist = np.linalg.norm(l_eye - r_eye)
                 offset = int(eye_dist * 0.15)
@@ -197,11 +197,6 @@ class FaceAnalyzer:
 
             # Face sharpness
             all_face_sharpness.append(self._get_crop_sharpness(img_cv, bbox))
-
-            # Blink detection - ANY blink fails the shot
-            if self.is_blinking(face):
-                any_blink = True
-
             # Accumulate face area
             total_face_area += (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
 
@@ -255,13 +250,14 @@ class FaceAnalyzer:
             landmarks = (face.landmark_2d_106
                          if hasattr(face, 'landmark_2d_106') and face.landmark_2d_106 is not None
                          else None)
-            eyes_open = (self.compute_eyes_open_score(landmarks, pose)
+            eyes_open = (self.compute_eyes_open_score(landmarks, pose, self.blink_ear_threshold)
                          if landmarks is not None else None)
             smile = (self.compute_smile_score(landmarks, pose)
                      if landmarks is not None else None)
             appearance = self._blendshape_face_scores(img_cv, bbox)
-            if appearance is not None:
+            if appearance is not None and (landmarks is None or eyes_open is not None):
                 eyes_open, smile = appearance
+            detail['expression_score'] = self.expression_quality(landmarks, smile, pose)
             detail['eyes_open_score'] = eyes_open
             detail['smile_score'] = smile
             face_details.append(detail)
@@ -273,7 +269,7 @@ class FaceAnalyzer:
             'eye_sharpness': round(avg_eye_sharpness, 2),
             'raw_eye_sharpness': avg_raw_eye,
             'face_sharpness': avg_face_sharpness,
-            'is_blink': 1 if any_blink else 0,
+            **self.photo_signals(face_details),
             'face_area': total_face_area,
             'bbox': combined_bbox,
             'is_group_portrait': 1 if is_group else 0,
@@ -283,8 +279,9 @@ class FaceAnalyzer:
 
     # 106-point landmark indices for EAR calculation
     # Format: [outer, inner, upper, upper2, lower, lower2]
-    LEFT_EYE_INDICES = [35, 39, 37, 38, 41, 40]
-    RIGHT_EYE_INDICES = [89, 93, 91, 92, 95, 94]
+    # Corners, then corresponding upper/lower lid points at 1/4 and 3/4 width.
+    LEFT_EYE_INDICES = [35, 39, 41, 42, 36, 37]
+    RIGHT_EYE_INDICES = [89, 93, 95, 96, 90, 91]
 
     # eyes_open_score (0-10) at or below this counts as closed (blink). Shared by
     # the culling face badges and the saliency face-marker overlay.
@@ -293,12 +290,14 @@ class FaceAnalyzer:
     @staticmethod
     def calculate_ear(landmarks, eye_indices):
         """Calculates Eye Aspect Ratio (EAR)."""
-        # Vertical distances
-        v1 = np.linalg.norm(landmarks[eye_indices[2]] - landmarks[eye_indices[4]])
-        v2 = np.linalg.norm(landmarks[eye_indices[3]] - landmarks[eye_indices[5]])
-        # Horizontal distance
-        h = np.linalg.norm(landmarks[eye_indices[0]] - landmarks[eye_indices[1]])
-        return (v1 + v2) / (2.0 * h) if h > 0 else 0.3
+        outer, inner, u1, u2, l1, l2 = landmarks[eye_indices]
+        axis = inner - outer
+        width_sq = float(axis @ axis)
+        if width_sq <= 1e-8:
+            return 0.3
+        # Project onto the normal to the eye axis, ignoring lateral landmark drift.
+        normal = np.array([-axis[1], axis[0]])
+        return float(abs((u1 - l1) @ normal) + abs((u2 - l2) @ normal)) / (2 * width_sq)
 
     @staticmethod
     def compute_avg_ear(landmarks):
@@ -318,9 +317,9 @@ class FaceAnalyzer:
     # robust to landmark jitter and works on stored landmarks (no pose needed).
     MOUTH_INDICES = list(range(52, 72))
 
-    # Continuous EAR -> openness mapping. EAR ~0.10 fully closed, ~0.28+ wide open.
-    EAR_CLOSED = 0.12
-    EAR_OPEN = 0.28
+    EAR_CLOSED = 0.09
+    EAR_BLINK = 0.10
+    EAR_OPEN = 0.34
 
     @staticmethod
     def _eye_width(landmarks, eye_indices):
@@ -349,24 +348,26 @@ class FaceAnalyzer:
                 pass
         lw = cls._eye_width(landmarks, cls.LEFT_EYE_INDICES)
         rw = cls._eye_width(landmarks, cls.RIGHT_EYE_INDICES)
-        return lw > 0 and rw > 0 and (min(lw, rw) / max(lw, rw)) < 0.45
+        return min(lw, rw) <= 1e-4 or (min(lw, rw) / max(lw, rw)) < 0.45
 
     @classmethod
-    def compute_eyes_open_score(cls, landmarks, pose=None):
+    def compute_eyes_open_score(cls, landmarks, pose=None, threshold=EAR_BLINK):
         """Continuous 0-10 eyes-open score from a 106-point landmark array.
 
-        10 = wide open, 0 = fully closed, linearly mapped from the average EAR.
+        10 = wide open, 0 = fully closed. The blink threshold maps to 4.
         Returns ``None`` (neutral / unknown) when the head is turned enough that
         EAR is unreliable (see :meth:`_head_turned`).
         """
         landmarks = np.asarray(landmarks, dtype=np.float32)
-        if landmarks.shape[0] < 96:
+        if landmarks.shape[0] < 97 or not np.isfinite(landmarks).all():
             return None
         if cls._head_turned(landmarks, pose):
             return None
         ear = cls.compute_avg_ear(landmarks)
-        frac = (ear - cls.EAR_CLOSED) / (cls.EAR_OPEN - cls.EAR_CLOSED)
-        return float(max(0.0, min(1.0, frac)) * 10.0)
+        # Both blink and the culling UI use the same point on this scale.
+        low = min(cls.EAR_CLOSED, threshold * 0.9)
+        high = max(cls.EAR_OPEN, threshold + 0.05)
+        return float(np.interp(ear, [low, threshold, high], [0, cls.EYES_CLOSED_MAX, 10]))
 
     # Outer mouth corners in the insightface 2d_106 layout. Verified empirically
     # on stored landmarks: over 5000 real faces the extreme-x points of the 52-71
@@ -403,7 +404,7 @@ class FaceAnalyzer:
         geometry.
         """
         landmarks = np.asarray(landmarks, dtype=np.float32)
-        if landmarks.shape[0] < 96:
+        if landmarks.shape[0] < 97 or not np.isfinite(landmarks).all():
             return None
         if cls._head_turned(landmarks, pose):
             return None
@@ -462,34 +463,33 @@ class FaceAnalyzer:
         vals = [s for s in scores if s is not None]
         return float(sum(vals) / len(vals)) if vals else None
 
+    @classmethod
+    def expression_quality(cls, landmarks, smile, pose=None):
+        if landmarks is None or len(landmarks) < 97 or not np.isfinite(landmarks).all():
+            return None
+        if cls._head_turned(landmarks, pose):
+            return None
+        mouth = cls.compute_expression_score(landmarks)
+        if mouth is None or smile is None:
+            return mouth
+        # A positive smile can rescue an open mouth. Neutral faces need no bonus.
+        return mouth + (10 - mouth) * max(0.0, smile - 5) / 5
+
+    @classmethod
+    def photo_signals(cls, details):
+        eyes = cls.aggregate_eyes_open([f.get('eyes_open_score') for f in details])
+        expression = cls.aggregate_expression([f.get('expression_score') for f in details])
+        blink = int(eyes <= cls.EYES_CLOSED_MAX) if eyes is not None else (None if details else 0)
+        return dict(eyes_open_score=eyes, expression_score=expression, is_blink=blink)
+
     def is_blinking(self, face):
-        """Returns True if EAR is below the threshold for either eye.
-
-        Uses Eye Aspect Ratio (EAR) to detect closed eyes.
-        EAR ~0.25-0.30 for open eyes, ~0.10 for closed eyes.
-        Threshold is configurable via blink_ear_threshold (default 0.21).
-
-        When 3D landmarks are enabled and the head pose shows the face
-        sufficiently turned (|yaw|>35° or |pitch|>35°), EAR becomes
-        unreliable due to foreshortening — bail out instead of guessing.
-        """
-        if not hasattr(face, 'landmark_2d_106'):
+        """Unknown eye state never counts as a blink."""
+        points = getattr(face, 'landmark_2d_106', None)
+        if points is None:
             return False
-
-        if self.enable_3d_landmarks and hasattr(face, 'pose') and face.pose is not None:
-            try:
-                pose = np.asarray(face.pose, dtype=np.float32).flatten()
-                if pose.size >= 2 and (
-                    abs(pose[0]) > self.POSE_BLINK_GATE_DEG
-                    or abs(pose[1]) > self.POSE_BLINK_GATE_DEG
-                ):
-                    return False
-            except (ValueError, TypeError):
-                pass
-
-        kps = face.landmark_2d_106
-        avg_ear = self.compute_avg_ear(kps)
-        return avg_ear < self.blink_ear_threshold
+        pose = getattr(face, 'pose', None) if self.enable_3d_landmarks else None
+        eyes = self.compute_eyes_open_score(points, pose, self.blink_ear_threshold)
+        return eyes is not None and eyes <= self.EYES_CLOSED_MAX
 
     def _get_crop_sharpness(self, img, bbox):
         """Helper to get sharpness of just the face region."""

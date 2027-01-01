@@ -334,7 +334,8 @@ def detect_sequences(db_path, config_path=None):
     from config import ScoringConfig
 
     settings = dict(DEFAULTS)
-    settings.update(ScoringConfig(config_path, validate=False).get_sequence_detection_settings())
+    config = ScoringConfig(config_path, validate=False)
+    settings.update(config.get_sequence_detection_settings())
     if not settings.get('enabled', True):
         logger.info("Sequence detection disabled in config.")
         return
@@ -366,7 +367,7 @@ def detect_sequences(db_path, config_path=None):
                                'lead':min(run,key=lambda p:abs(offsets[p['path']]))['path'],'offsets':offsets})
         previous = conn.execute("SELECT COUNT(DISTINCT group_id) FROM photos WHERE group_type='bracket' AND COALESCE(group_source,'auto')!='manual'").fetchone()[0]
         assigned = assign_auto_groups(conn,candidates,[BRACKET])
-        rebuild_similar_groups(conn)
+        rebuild_similar_groups(conn, config=config)
         promoted, demoted = len(assigned), max(0, previous-len(assigned))
         conn.commit()
 

@@ -417,7 +417,7 @@ PHOTO_OPTIONAL_COLS = [
     'dynamic_range_stops', 'noise_sigma', 'contrast_score', 'tags',
     'composition_pattern', 'quality_score', 'topiq_score',
     'aesthetic_iaa', 'face_quality_iqa', 'liqe_score',
-    'vcg_suitability_score', 'vcg_submission_score',
+    'vcg_suitability_score', 'vcg_submission_score', 'potential_score',
     'qrealign_score', 'aesthetic_v25', 'deqa_score',
     'subject_sharpness', 'subject_prominence', 'subject_placement', 'bg_separation',
     'bird_sharpness', 'bird_count', 'bird_status', 'bird_version',

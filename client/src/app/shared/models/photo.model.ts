@@ -13,6 +13,7 @@ export interface Photo {
   aggregate: number | null;
   /** Visual China submission estimate; absent/null until the dedicated score is populated. */
   vcg_submission_score?: number | null;
+  potential_score?: number | null;
   /** Stock-library suitability component used by the submission estimate. */
   vcg_suitability_score?: number | null;
   aesthetic: number;

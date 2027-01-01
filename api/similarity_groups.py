@@ -8,6 +8,7 @@ import numpy as np
 from collections import defaultdict
 
 from api.database import get_db_connection
+from processing.burst_score import burst_weights_from_config, rank_photos, score_columns
 from utils.embedding import bytes_to_normalized_embedding, filter_uniform_embeddings
 from utils.union_find import UnionFind
 
@@ -86,8 +87,11 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
         album_sql, album_params = album_filter_clause(album_id)
         window_clauses, window_params = time_window_clauses(date_from, date_to)
 
-        # Check cache first
-        cache_key = f"similarity_groups_{threshold}_{min_size}_{user_id}_{album_id}_{date_from}_{date_to}_10k"
+        from api.config import _FULL_CONFIG, server_scoring_config
+        config = server_scoring_config()
+        weights = burst_weights_from_config(_FULL_CONFIG.get('burst_scoring'))
+        # Include the scoring version and settings in legacy cache keys.
+        cache_key = f"similarity_groups_{threshold}_{min_size}_{user_id}_{album_id}_{date_from}_{date_to}_10k_v3_{config.version_hash}_{weights}"
         cached = conn.execute(
             "SELECT value, updated_at FROM stats_cache WHERE key = ?",
             (cache_key,)
@@ -111,7 +115,7 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
             album_sql,
         ] + window_clauses
         rows = conn.execute(
-            f"""SELECT path, clip_embedding, aggregate FROM photos
+            f"""SELECT path, clip_embedding, {score_columns(conn, for_group=True)} FROM photos
                WHERE {' AND '.join(where)}
                ORDER BY date_taken DESC
                LIMIT ?""",
@@ -122,7 +126,7 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
             return []
 
         paths = [r['path'] for r in rows]
-        aggregates = {r['path']: r['aggregate'] or 0 for r in rows}
+        by_path = {r['path']: dict(r) for r in rows}
 
         # Parse embeddings
         embeddings = []
@@ -169,7 +173,8 @@ def compute_similarity_groups(conn=None, threshold=None, min_size=None, user_id=
         groups = []
         for group_paths in groups_map.values():
             if min_size <= len(group_paths) <= max_group_size:
-                best_path = max(group_paths, key=lambda p: aggregates.get(p, 0))
+                ranked = rank_photos((by_path[p] for p in group_paths), weights, config=config)
+                best_path = ranked[0]['path']
                 groups.append({
                     'paths': group_paths,
                     'best_path': best_path,

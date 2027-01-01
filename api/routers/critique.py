@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from api.auth import CurrentUser, get_optional_user, is_edition_authenticated
 from api.config import VIEWER_CONFIG, _FULL_CONFIG
 from api.database import get_async_db
+from processing.edit_advisor import build_edit_plan
 from api.db_helpers import get_existing_columns, get_visibility_clause
 from api.models.media import MediaCritiqueResponse, MediaPersonalizedSuggestionsResponse
 from api.model_cache import (
@@ -165,7 +166,7 @@ _CRITIQUE_COLUMNS = [
     'face_ratio', 'face_count', 'is_monochrome', 'is_blink',
     'is_silhouette', 'is_group_portrait',
     'highlight_clipped', 'shadow_clipped', 'tags', 'shutter_speed',
-    'focal_length', 'f_stop', 'iso',
+    'focal_length', 'f_stop', 'iso', 'potential_score',
 ]
 
 _PERSONALIZED_COLUMNS = [
@@ -742,6 +743,7 @@ async def api_critique(
 
         photo = dict(photo)
         result = _build_rule_critique(photo)
+        result['edit_plan'] = build_edit_plan(photo)
 
         if mode in ('vlm', 'combined'):
             await _attach_vlm_critique(

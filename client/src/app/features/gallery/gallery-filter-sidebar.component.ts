@@ -37,6 +37,7 @@ export const ADDITIONAL_FILTERS: AdditionalFilterDef[] = [
   { id: 'panda_sharpness_range', labelKey: 'pandas.focus_score', sectionKey: 'gallery.sidebar.saliency', minKey: 'min_panda_sharpness', maxKey: 'max_panda_sharpness', sliderMin: 0, sliderMax: 10, step: 0.5, spanWidth: 'w-16' },
   // Quality
   { id: 'score_range', labelKey: 'gallery.score_range', sectionKey: 'gallery.sidebar.quality', minKey: 'min_score', maxKey: 'max_score', sliderMin: 0, sliderMax: 10, step: 0.5, spanWidth: 'w-16' },
+  { id: 'potential_range', labelKey: 'sort_options.potential_score', sectionKey: 'gallery.sidebar.quality', minKey: 'min_potential', maxKey: 'max_potential', sliderMin: 0, sliderMax: 10, step: 0.1, spanWidth: 'w-16' },
   { id: 'aesthetic_range', labelKey: 'gallery.aesthetic_range', sectionKey: 'gallery.sidebar.quality', minKey: 'min_aesthetic', maxKey: 'max_aesthetic', sliderMin: 0, sliderMax: 10, step: 0.5, spanWidth: 'w-16' },
   // Extended Quality
   { id: 'aesthetic_iaa_range', labelKey: 'gallery.aesthetic_iaa_range', sectionKey: 'gallery.sidebar.extended_quality', minKey: 'min_aesthetic_iaa', maxKey: 'max_aesthetic_iaa', sliderMin: 0, sliderMax: 10, step: 0.5, spanWidth: 'w-16' },

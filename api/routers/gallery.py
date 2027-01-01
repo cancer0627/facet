@@ -447,6 +447,7 @@ SCORE_RANGE_COLUMNS = [
     ("topiq_score", "min_topiq", "max_topiq", True),
     ("tech_sharpness", "min_sharpness", "max_sharpness", True),
     ("exposure_score", "min_exposure", "max_exposure", True),
+    ("potential_score", "min_potential", "max_potential", True),
     ("color_score", "min_color", "max_color", True),
     ("contrast_score", "min_contrast", "max_contrast", True),
     ("noise_sigma", "min_noise", "max_noise", True),
@@ -904,7 +905,7 @@ def _resolve_order_by(params: dict) -> str:
         from api.db_helpers import current_bird_score_sql
         expression = current_bird_score_sql()
         return f'({expression} IS NULL) ASC, {expression} {sort_dir}, path ASC'
-    if sort_col in ('learned_score', 'narrative_moment_confidence', 'vcg_submission_score', 'bird_sharpness', 'elephant_sharpness'):
+    if sort_col in ('potential_score', 'learned_score', 'narrative_moment_confidence', 'vcg_submission_score', 'bird_sharpness', 'elephant_sharpness'):
         if sort_dir == 'ASC':
             return f"({sort_col} IS NULL) ASC, {sort_col} ASC, path ASC"
         return f"{sort_col} DESC, path ASC"

@@ -62,7 +62,7 @@ def build_face_analyzer(config, device):
         min_face_size=face_settings.get('min_face_size', 30),
         thumbnail_size=face_proc_settings.get('face_thumbnail_size', 128),
         thumbnail_quality=face_proc_settings.get('face_thumbnail_quality', 85),
-        blink_ear_threshold=face_settings.get('blink_ear_threshold', 0.21),
+        blink_ear_threshold=face_settings.get('blink_ear_threshold', 0.10),
         min_faces_for_group=face_settings.get('min_faces_for_group', 4),
         enable_3d_landmarks=face_settings.get('enable_3d_landmarks', False),
         enable_blendshapes=blendshape_settings.get('enabled', True),

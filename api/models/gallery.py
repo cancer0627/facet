@@ -61,6 +61,7 @@ class Photo(BaseModel):
     tech_sharpness: Optional[float] = None
     color_score: Optional[float] = None
     exposure_score: Optional[float] = None
+    potential_score: Optional[float] = None
     comp_score: Optional[float] = None
     isolation_bonus: Optional[float] = None
     is_blink: CoercedInt = None
@@ -255,6 +256,8 @@ class GalleryParams(BaseModel):
     max_sharpness: str = ''
     min_exposure: str = ''
     max_exposure: str = ''
+    min_potential: str = ''
+    max_potential: str = ''
     min_face_count: str = ''
     max_face_count: str = ''
     min_face_ratio: str = ''

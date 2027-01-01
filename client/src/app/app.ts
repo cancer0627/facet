@@ -241,6 +241,7 @@ export class App implements OnInit {
 
   private static readonly RANGE_CHIPS: { minKey: string; maxKey: string; labelKey: string }[] = [
     { minKey: 'min_score', maxKey: 'max_score', labelKey: 'gallery.score_range' },
+    { minKey: 'min_potential', maxKey: 'max_potential', labelKey: 'sort_options.potential_score' },
     { minKey: 'min_aesthetic', maxKey: 'max_aesthetic', labelKey: 'gallery.aesthetic_range' },
     { minKey: 'min_quality_score', maxKey: 'max_quality_score', labelKey: 'gallery.quality_score_range' },
     { minKey: 'min_topiq', maxKey: 'max_topiq', labelKey: 'gallery.topiq_range' },

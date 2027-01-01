@@ -147,3 +147,56 @@ def test_similarity_rebuild_respects_existing_memberships_and_processing_limit(c
     assert rows['c']==rows['d']=='burst'
     assert rows['e']==rows['f']=='similar'
     assert rows['g'] is None
+
+def test_same_keeper_for_similarity_scan_burst_and_auto_cull(conn):
+    import struct
+    from api.routers.burst_culling import _fetch_similar_group_photos, _auto_keep_split
+    from api.similarity_groups import compute_similarity_groups
+    from config_resolve import defaults_path
+    from processing.scorer import process_bursts
+
+    conn.execute("""UPDATE photos SET category='portrait', face_count=1, aesthetic=8,
+                    tech_sharpness=8, date_taken='2024:01:01 12:00:00', clip_embedding=?
+                    WHERE path IN ('a','b')""", (struct.pack('2f', 1., 0.),))
+    conn.execute("UPDATE photos SET aggregate=9, eye_sharpness=3, is_blink=1 WHERE path='a'")
+    conn.execute("UPDATE photos SET aggregate=7, eye_sharpness=9, is_blink=0 WHERE path='b'")
+    assert rebuild_similar_groups(conn)[0]['lead'] == 'b'
+    group, = compute_similarity_groups(conn)
+    assert group['best_path'] == 'b'
+    visible = _fetch_similar_group_photos(conn, [group], max_per_group=1)
+    assert visible[0][0]['path'] == 'b'
+    assert visible[0][0]['cull_reason']['key'] == 'best'
+    conn.execute("UPDATE photos SET phash='ffff0000ffff0000' WHERE path IN ('a','b')")
+    conn.commit()
+    db_path = conn.execute('PRAGMA database_list').fetchone()[2]
+    process_bursts(db_path, config_path=defaults_path())
+    assert conn.execute('SELECT path FROM photos WHERE is_burst_lead=1').fetchone()[0] == 'b'
+    burst, = unified.fetch_groups(conn, None, 'burst')
+    assert burst['best_path'] == 'b'
+    assert burst['runner_up_path'] == 'a'
+    assert burst['selection_confidence'] == 'high'
+    keep, _ = _auto_keep_split(burst['photos'], 100, 1)
+    assert [p['path'] for p in keep] == ['b']
+
+    # Manual review can deliberately keep the other photo. Rescans must respect it.
+    conn.execute("UPDATE photos SET burst_reviewed=1, is_burst_lead=(path='a') WHERE path IN ('a','b')")
+    conn.commit()
+    process_bursts(db_path, config_path=defaults_path())
+    assert conn.execute('SELECT path FROM photos WHERE is_burst_lead=1').fetchone()[0] == 'a'
+
+
+def test_burst_and_similar_feed_use_majority_category_before_ranking(conn):
+    from api.routers.burst_culling import _fetch_similar_group_photos
+
+    conn.execute("""UPDATE photos SET group_id=1, group_type='burst', group_source='auto',
+                    category='architecture', aesthetic=7, tech_sharpness=8, aggregate=8
+                    WHERE path IN ('a','b','c')""")
+    conn.execute("UPDATE photos SET category='landscape', aggregate=10 WHERE path='c'")
+    burst, = unified.fetch_groups(conn, None, 'burst')
+    conn.execute("UPDATE photos SET group_type='similar' WHERE group_id=1")
+    similar, = unified.fetch_groups(conn, None, 'similar')
+    legacy = _fetch_similar_group_photos(conn, [{'paths': ['c', 'b', 'a']}], max_per_group=1)
+    assert burst['best_path'] == similar['best_path'] == legacy[0][0]['path'] == 'a'
+    assert burst['category'] == similar['category'] == legacy[0][0]['scoring_category'] == 'architecture'
+    assert {p['burst_score'] for p in burst['photos']} == {p['burst_score'] for p in similar['photos']}
+    assert conn.execute("SELECT category FROM photos WHERE path='c'").fetchone()[0] == 'landscape'
